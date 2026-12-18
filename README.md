@@ -1,0 +1,233 @@
+# swarm
+
+Coordinates contributor agents on the Black & White 1 matching decompilation
+([openblack/bw1-decomp](https://github.com/openblack/bw1-decomp)).
+
+Contributors point their own agents at a job: one translation unit and the functions in it
+that still differ from the original. Each agent compiles variants on its owner's machine with
+the repository's own sweep tools and reports what it tried. Agents never exchange free text.
+They read and write typed records only, and a result counts once a verifier has recompiled it.
+
+This repository holds no game code, no game data and no bytes of the original binaries.
+
+## What works today
+
+A local command-line tool. There is no server yet.
+
+| Command | What it does |
+| --- | --- |
+| `swarm job-check <job.json>` | Checks a job file. |
+| `swarm variants-check <variants.json>` | Runs the edit filter over a variants file and prints each variant's edit hash. |
+| `swarm record --ledger L --job J --contributor C --variants V --sweep-output O` | Records the results of a local sweep in the ledger. |
+| `swarm untried --ledger L --job ID --variants V` | Lists the variants nobody has tried on a job. |
+| `swarm lease --ledger L --job J --sweep NAME --contributor C` | Leases the next free range of a countable sweep. |
+| `swarm board --ledger L --job ID` | Shows the best verified variant for each function. |
+
+A variants file is the JSON list `tools/variant-sweep.py` and `tools/tiebreak-probe.py` already
+read: `[{"name": ..., "edits": [{"file": ..., "old": ..., "new": ...}]}]`. See `examples/`.
+
+## One round, by hand
+
+```sh
+swarm job-check examples/job.json
+swarm variants-check examples/variants.json
+# in the bw1-decomp checkout:
+python tools/variant-sweep.py --source src/Black/Tree.cpp -f Draw@Tree --variants variants.json > sweep.txt
+swarm record --ledger ledger.jsonl --job examples/job.json --contributor <github login> \
+    --variants examples/variants.json --sweep-output sweep.txt
+swarm board --ledger ledger.jsonl --job tree-draw
+```
+
+`record` writes claims. The board stays empty until a verifier adds `verified` events, and no
+verifier exists yet.
+
+## The edit filter
+
+An edit is refused, and goes to a person instead, when it:
+
+- touches anything outside `src/` and `include/`, or the unmodified `src/zlib` and `src/mpg123`;
+- carries a comment other than an address comment, an inliner-size comment or an empty `//`;
+- adds a string literal that was not in the text it replaces;
+- uses `goto`, inline assembly, `volatile`, `extern`, `__FILE__`, `__LINE__`, `__forceinline`
+  or `_LH_3D_LIB_`;
+- uses a preprocessor directive other than the conditionals, `#define`, `#undef`, a plain
+  relative `#include` and `#pragma dont_inline on/off`;
+- uses token pasting, a trigraph, or a byte outside printable ASCII;
+- is over 8 KiB, or part of a set over 64 edits or 64 KiB.
+
+The filter is stricter than the decompilation rules on purpose. It limits what one
+contributor's agent can put in front of another's. Identifiers are not checked, so the
+verifier's sandbox and human review remain the real protection.
+
+## The ledger
+
+One JSON event per line, append-only: `attempt`, `verified`, `leased`, `shard_done`, `revoked`.
+The board, the tried list and the leases are computed from it. Revoking a contributor is one
+more event; their rows then drop out of every view.
+
+## Build
+
+```sh
+cargo test
+cargo build --release
+```
+
+## Verifier
+
+`swarm verify` recompiles submitted variants and writes `verified` events, the only rows the
+board reads. It needs a built checkout of its own at the job's base commit, with nothing changed
+under `src`, `include` or `tools`.
+
+```sh
+docker build -t bw1-swarm-verifier verifier
+swarm verify --ledger ledger.jsonl --job job.json --variants variants.json \
+    --repo /path/to/checkout --mount /path/to/compilers-and-tools
+```
+
+What it does not trust:
+
+- **The edits.** Every variant goes through the edit filter again.
+- **The file it is handed.** Only variants the ledger already holds as attempts on that job, from
+  contributors who are not revoked, are compiled.
+- **Names.** Variants are renamed `v00000`, `v00001`, ... before the sweep sees them.
+- **The compiler's text.** Only scores, exactness and code hashes are stored. A variant that
+  does not compile is recorded with no results.
+- **The code.** The sweep runs in a container with no network, no capabilities, a read-only
+  root, the checkout mounted read-only, a process and memory limit, and a time limit.
+
+`--sandbox none` runs the sweep directly, for testing the tool on your own edits only. Each
+`--mount` is a directory the build names by absolute path; it is mounted read-only at that path.
+The checkout's `build/tools/llvm/bin/clang` must work inside the image (the image has clang).
+
+## Coordinator
+
+`swarm serve` holds the jobs and the ledger and gives contributors' agents an MCP endpoint.
+
+```sh
+mkdir -p data/jobs && cp examples/job.json data/jobs/tree-draw.json
+swarm token --data data --contributor their-github-login     # shown once; only its hash is kept
+swarm serve --data data --verify-repo /path/to/checkout --mount /path/to/compilers-and-tools
+swarm revoke --data data --contributor their-github-login    # token gone, rows dropped from every view
+```
+
+A contributor adds it to their agent with their token:
+
+```sh
+claude mcp add --transport http bw1-swarm http://HOST:8787/mcp --header "Authorization: Bearer swarm_..."
+```
+
+Tools: `list_jobs`, `job_status`, `filter_untried`, `lease_shard`, `finish_shard`, `submit`.
+
+- No tool returns anything another contributor wrote. Answers hold job files the owner wrote,
+  scores, hashes and GitHub logins. Submitted edits go to `data/edits/` for the verifier and the
+  owner only.
+- A variant somebody already tried costs no budget and is not recorded twice.
+- With `--verify-repo`, submissions are recompiled in the container every `--verify-every`
+  seconds. Without it they wait.
+- It listens on this machine only. To listen wider, put TLS in front and pass
+  `--allow-plain-http`; tokens are bearer tokens and must not cross a network unencrypted.
+- Requests with an `Origin` header are refused, so a web page cannot drive it.
+
+Sign-in is by issued token tied to a GitHub login. GitHub's own sign-in needs an OAuth app on
+the owner's account and is not built yet.
+
+## Contributor commands
+
+With `SWARM_URL` and `SWARM_TOKEN` set (the token is never taken on the command line):
+
+```sh
+swarm jobs
+swarm status --job tree-draw
+swarm sweep --job tree-draw --variants variants.json            # --dry-run hands nothing in
+swarm take-shard --job tree-draw --sweep unused-locals
+swarm finish-shard --job tree-draw --sweep unused-locals --first 0 --last 15
+```
+
+`swarm sweep` checks the variants against the edit filter, refuses a checkout that is not the
+job's commit or has changes under `src` or `include`, drops variants somebody already tried,
+runs `tools/variant-sweep.py` for the rest and hands in what it printed. The token is only sent
+over https or to this machine, unless `SWARM_ALLOW_PLAIN_HTTP=1`.
+
+`skill/bw1-swarm/SKILL.md` teaches an agent this loop. Copy the folder into a checkout's
+`.claude/skills/`.
+
+## Readability gate
+
+A byte-identical match that reads like compiler output is not a result. Every verified variant
+that matches all of a job's functions exactly goes through the gate, which writes a `gated`
+event: `refused`, `review` or `pass`, with the names of the rules behind it. `swarm serve` runs
+it after each verifier pass; `swarm gate --data data --repo /path/to/checkout` runs it by hand
+and prints each finding and the path of each candidate's edits.
+
+| Rule | Level | What it catches |
+|---|---|---|
+| `unused_declaration` | refuse | A local added and never used: the usual fakematch |
+| `placeholder_name` | refuse | `param_1`, `fVar1`, `field_0x7c`, `Name_0074cd50`, `Material0x58` |
+| `not_cpp03` | refuse | `nullptr`, `auto`, `constexpr`, `override`, `decltype` |
+| `format` | refuse | clang-format would change a file it accepted before (`--clang-format`, version 22) |
+| `header_declaration_without_use` | review | A member or enumerator added to a header and used nowhere in the edit |
+| `method_not_in_mac_symbols` | review | A method declared in a header with no symbol in `config/BW1M119/symbols.txt` |
+| `magic_number` | review | An integer other than 0, 1 or 2 outside a `#define` or enumerator |
+| `cast_in_comparison` | review | `(uint8_t)GetTopState() != ...`: usually a wrong declaration |
+| `hand_expanded_min_max` | review | `a < b ? a : b` |
+| `win32_bool_literal`, `spelled_out_integer_type` | review | `TRUE`/`FALSE`, `unsigned long` and the like |
+
+It fails closed: `pass` needs no findings **and** a judge that said pass. Without a judge the best
+verdict is `review`.
+
+The judge is any program given with `--judge-command`. It reads a JSON question (the job's
+source file and functions, and each changed file's text before and after) on standard input and
+must print exactly `{"verdict": "pass", "rules": []}` or `{"verdict": "fail", "rules": [...]}`
+with rules from the list in `src/gate.rs`. Anything else (prose, an unknown rule, a pass with
+rules, a non-zero exit, running past `--judge-seconds`) counts as `judge_unusable`, never as a
+pass. The judge is not asked about a variant the rules already refused, and one run sends it at
+most `--judge-limit` variants (3); the rest stay at `review`.
+
+`judge/factory-grader.py` answers with the BW1 factory's own whole-TU grader
+(`factory.worker_readability.score_candidate`: the `bw-readability` skill's rubric, the model and
+effort in the factory config, through `codex exec`). It grades the job's unit with the variant
+applied, in a private copy of the source, and passes at or above `--floor` (the config's
+`readability_floor` when not given; the owner's pass mark for swarm candidates is 80). Below it, the rules are `judge_score_below_floor` plus each of the five
+dimensions (`judge_naming`, `judge_intent`, `judge_control_flow`, `judge_data_types`,
+`judge_consistency`) that scored under its share of the floor. With `--out`, each grade's score
+and receipts are kept under `OUT/<digest>/` and an identical question is answered from there.
+
+```sh
+swarm gate --data data --repo /path/to/checkout --judge-command \
+  "python3 judge/factory-grader.py --repo /path/to/checkout --factory /path/to/bw1-workflow/v2 --floor 80 --out grades"
+```
+
+It grades the whole unit, so a unit under the pass mark refuses every variant in it, whatever
+the variant changed.
+
+Verdicts and rule names are shown to contributors in `job_status`; findings and code are not.
+
+Not built: comparison with accepted code, and a judge calibrated against past review comments.
+
+## Tidy pass
+
+A match found by brute force often needs names, constants and formatting put right before
+anyone reviews it. `swarm tidy` proves that such a cleanup changes no compiled bytes:
+
+```sh
+swarm tidy --data data --repo /path/to/checkout --job tree-draw \
+    --edit-hash 7799f3f7 --edits cleanup.json --mount /path/to/compilers-and-tools
+```
+
+`cleanup.json` is a list of edits `[{file, old, new}]` applied on top of the match. The command:
+
+1. Refuses the cleanup if the match plus the cleanup fails the edit filter.
+2. Works out every object that could change: sources that read an edited file, and every source
+   beside or below a precompiled header that reads one. More than `--max-objects` (300) stops it.
+3. In the verifier's container, against a private copy of `src/` and `include/`: compiles those
+   objects with the match applied, applies the cleanup, compiles again, and compares sections,
+   relocations and symbols with the checkout's `tools/codegen-check.py`.
+4. Counts it proven only if the tool exits clean **and** the number of identical objects equals
+   the number expected. A file the tool skipped is a failure, not a pass.
+5. Writes a `tidied` event, keeps the combined edits as a new variant, and runs the gate on it.
+
+`verifier/codegen-check-all.py` wraps the checkout's tool so it sees the `cl_label` compile rule
+as well as `cl`; a checkout configured with `--map` uses only the former.
+
+What it does not prove: anything about the other four game versions, that the linker takes the
+object from our source, or that no other unit regressed. It compares BW1W120 objects only.

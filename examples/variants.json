@@ -1,0 +1,22 @@
+[
+  {
+    "name": "level=ternary",
+    "edits": [
+      {
+        "file": "src/Black/Tree.cpp",
+        "old": "\tif (level > maxLevel)\n\t\tlevel = maxLevel;\n",
+        "new": "\tlevel = level > maxLevel ? maxLevel : level;\n"
+      }
+    ]
+  },
+  {
+    "name": "level=min",
+    "edits": [
+      {
+        "file": "src/Black/Tree.cpp",
+        "old": "\tif (level > maxLevel)\n\t\tlevel = maxLevel;\n",
+        "new": "\tlevel = min(level, maxLevel);\n"
+      }
+    ]
+  }
+]

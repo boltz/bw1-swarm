@@ -1,0 +1,7 @@
+/target
+*.jsonl
+/data/
+/grades/
+/checkout/
+/test/
+*.log

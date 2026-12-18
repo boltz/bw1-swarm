@@ -1,0 +1,9 @@
+{
+  "id": "tree-draw",
+  "source": "src/Black/Tree.cpp",
+  "functions": ["Draw@Tree"],
+  "base_commit": "e5cf0e2ef0000000000000000000000000000000",
+  "class": "scheduling",
+  "budget": 2000,
+  "sweeps": [{ "name": "unused-locals", "first": 0, "last": 130 }]
+}
