@@ -1,0 +1,64 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: bw1-swarm operator, a user limited to day-to-day commands on the swarm server and its bucket.
+
+Parameters:
+  Bucket:
+    Type: String
+  ServerName:
+    Type: String
+    Default: bw1-swarm
+
+Resources:
+  Operator:
+    Type: AWS::IAM::User
+    Properties:
+      UserName: bw1-swarm-operator
+      Policies:
+        - PolicyName: operate
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadStacks
+                Effect: Allow
+                Action: cloudformation:DescribeStacks
+                Resource: !Sub "arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/bw1-swarm-*/*"
+              - Sid: ValidateTemplates
+                Effect: Allow
+                Action: cloudformation:ValidateTemplate
+                Resource: "*"
+              - Sid: ListFiles
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub "arn:aws:s3:::${Bucket}"
+              - Sid: BundleAndJobs
+                Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject, s3:AbortMultipartUpload]
+                Resource:
+                  - !Sub "arn:aws:s3:::${Bucket}/bundle/*"
+                  - !Sub "arn:aws:s3:::${Bucket}/jobs/*"
+              - Sid: ReadBackups
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub "arn:aws:s3:::${Bucket}/backup/*"
+              - Sid: RunOnServer
+                Effect: Allow
+                Action: ssm:SendCommand
+                Resource: !Sub "arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+                Condition:
+                  StringEquals:
+                    ssm:resourceTag/Name: !Ref ServerName
+              - Sid: RunShellOnly
+                Effect: Allow
+                Action: ssm:SendCommand
+                Resource: !Sub "arn:aws:ssm:${AWS::Region}::document/AWS-RunShellScript"
+              - Sid: ReadCommandResults
+                Effect: Allow
+                Action: ssm:GetCommandInvocation
+                Resource: "*"
+              - Sid: StopAndStart
+                Effect: Allow
+                Action: [ec2:StartInstances, ec2:StopInstances]
+                Resource: !Sub "arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+                Condition:
+                  StringEquals:
+                    aws:ResourceTag/Name: !Ref ServerName

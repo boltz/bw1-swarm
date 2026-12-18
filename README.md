@@ -252,6 +252,11 @@ deploy/aws/deploy.sh up        # the server, its address and its DNS name
 deploy/aws/deploy.sh status
 ```
 
+`operator.yaml` makes `bw1-swarm-operator`, a user that can only run the day-to-day commands
+below, copy the bundle and stop or start the server. Deploy it once as an administrator, give
+the user an access key, and name that profile in `deploy.env`. `files`, `up` and `down` still
+need an administrator.
+
 Day to day:
 
 ```sh
