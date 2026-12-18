@@ -231,3 +231,40 @@ as well as `cl`; a checkout configured with `--map` uses only the former.
 
 What it does not prove: anything about the other four game versions, that the linker takes the
 object from our source, or that no other unit regressed. It compares BW1W120 objects only.
+
+## Hosting on AWS
+
+`deploy/aws` puts the coordinator and the verifier on one EC2 instance. Caddy holds the HTTPS
+certificate and passes requests to the coordinator on loopback. The firewall opens ports 80 and
+443 only; there is no SSH, and owner commands go through Systems Manager.
+
+The verifier needs a built checkout, the compilers and the game files. They are copied from the
+machine that built them into a private, encrypted bucket and restored at the same paths, because
+the build names them by full path. Use the same Ubuntu release on both sides.
+
+Copy `deploy.env.example` to `deploy.env` (ignored by git) and fill it in, then:
+
+```sh
+deploy/aws/deploy.sh check     # validate both templates, creates nothing
+deploy/aws/deploy.sh files     # the private bucket
+deploy/aws/deploy.sh bundle    # copy checkout, inputs and the swarm binary into it
+deploy/aws/deploy.sh up        # the server, its address and its DNS name
+deploy/aws/deploy.sh status
+```
+
+Day to day:
+
+```sh
+deploy/aws/deploy.sh job examples/job.json
+deploy/aws/deploy.sh token --contributor some-login
+deploy/aws/deploy.sh revoke --contributor some-login
+deploy/aws/deploy.sh board --job some-job
+deploy/aws/deploy.sh log 100
+deploy/aws/deploy.sh stop      # stops compute charges; start brings it back
+deploy/aws/deploy.sh down      # removes the server; the bucket and its backups stay
+```
+
+The ledger, edits and token hashes are copied to the bucket every hour. A token printed by
+`token` passes through Systems Manager's command history, which the account owner can read for
+30 days. No judge runs on the server, so an exact match stops at `review` until the owner's own
+grader has seen it.

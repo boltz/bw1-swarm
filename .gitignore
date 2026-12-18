@@ -5,3 +5,4 @@
 /checkout/
 /test/
 *.log
+/deploy/aws/deploy.env

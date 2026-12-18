@@ -1,0 +1,141 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: bw1-swarm coordinator and verifier on one EC2 instance, HTTPS only, managed through Systems Manager.
+
+Parameters:
+  HostName:
+    Type: String
+    Description: The name contributors connect to, such as swarm.example.org.
+  HostedZoneId:
+    Type: AWS::Route53::HostedZone::Id
+  Bucket:
+    Type: String
+    Description: The private bucket made by files.yaml.
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+  AllowedCidr:
+    Type: String
+    Default: 0.0.0.0/0
+    Description: Who may reach ports 80 and 443. Narrow it to keep the server off the open internet.
+  InstanceType:
+    Type: String
+    Default: t3.small
+    AllowedValues: [t3.small, t3.medium, t3.large, c7i.large, c7i.xlarge]
+  DiskGb:
+    Type: Number
+    Default: 20
+    MinValue: 12
+  Checkout:
+    Type: String
+    Description: The verifier checkout's path. The build names it, so it must be the path it was built at.
+  Inputs:
+    Type: String
+    Description: The compilers, tools and game files folder the checkout links to, at its original path.
+  Image:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/canonical/ubuntu/server/26.04/stable/current/amd64/hvm/ebs-gp3/ami-id
+
+Resources:
+  Role:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: files
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource:
+                  - !Sub "arn:aws:s3:::${Bucket}/bundle/*"
+                  - !Sub "arn:aws:s3:::${Bucket}/jobs/*"
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub "arn:aws:s3:::${Bucket}/backup/*"
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub "arn:aws:s3:::${Bucket}"
+
+  Profile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref Role]
+
+  Firewall:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: bw1-swarm HTTPS in, nothing else
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: !Ref AllowedCidr
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: !Ref AllowedCidr
+
+  Server:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref Image
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref Profile
+      SubnetId: !Ref SubnetId
+      SecurityGroupIds: [!Ref Firewall]
+      MetadataOptions:
+        HttpTokens: required
+        HttpPutResponseHopLimit: 1
+      BlockDeviceMappings:
+        - DeviceName: /dev/sda1
+          Ebs:
+            VolumeSize: !Ref DiskGb
+            VolumeType: gp3
+            Encrypted: true
+            DeleteOnTermination: true
+      Tags:
+        - Key: Name
+          Value: bw1-swarm
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euxo pipefail
+          exec > /var/log/swarm-setup.log 2>&1
+          snap install aws-cli --classic
+          mkdir -p /opt/swarm
+          aws s3 cp "s3://${Bucket}/bundle/setup.sh" /opt/swarm/setup.sh
+          bash /opt/swarm/setup.sh "${Bucket}" "${HostName}" "${Checkout}" "${Inputs}"
+
+  Address:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      InstanceId: !Ref Server
+
+  Name:
+    Type: AWS::Route53::RecordSet
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !Ref HostName
+      Type: A
+      TTL: "300"
+      ResourceRecords: [!Ref Address]
+
+Outputs:
+  InstanceId:
+    Value: !Ref Server
+  Address:
+    Value: !Ref Address
+  Url:
+    Value: !Sub "https://${HostName}/mcp"
