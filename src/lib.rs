@@ -6,5 +6,6 @@ pub mod job;
 pub mod ledger;
 pub mod sweep;
 pub mod tidy;
+pub mod unit;
 pub mod variant;
 pub mod verify;

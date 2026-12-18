@@ -94,6 +94,20 @@ impl Client {
             .map_err(|e| format!("unreadable job list: {e}"))
     }
 
+    /// The listed jobs in the owner's order, each with what the coordinator says about its steering.
+    pub fn listing(&self) -> Result<Vec<(Job, Value)>, String> {
+        let answer = self.call("list_jobs", &json!({}))?;
+        let jobs: Vec<Job> = serde_json::from_value(answer.get("jobs").cloned().unwrap_or(Value::Null))
+            .map_err(|e| format!("unreadable job list: {e}"))?;
+        Ok(jobs
+            .into_iter()
+            .map(|job| {
+                let direction = answer.pointer(&format!("/direction/{}", job.id)).cloned().unwrap_or(Value::Null);
+                (job, direction)
+            })
+            .collect())
+    }
+
     pub fn job(&self, id: &str) -> Result<Job, String> {
         self.jobs()?.into_iter().find(|job| job.id == id).ok_or(format!("no job {id:?}; run `swarm jobs`"))
     }
@@ -106,6 +120,21 @@ impl Client {
             .map_err(|e| format!("unreadable answer: {e}"))?;
         Ok(variants.iter().zip(&hashes).filter(|(_, hash)| untried.contains(hash)).map(|(item, _)| item.clone()).collect())
     }
+}
+
+/// One line on a job's steering, from the `direction` the coordinator sends with it.
+pub fn direction_line(direction: &Value) -> String {
+    let text = |name: &str| direction.get(name).and_then(Value::as_str).unwrap_or("open").to_string();
+    let number = |name: &str| direction.get(name).and_then(Value::as_u64).unwrap_or(0);
+    let assigned: Vec<&str> =
+        direction.get("assigned").and_then(Value::as_array).map(|list| list.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    let left = direction.get("functions_left").and_then(Value::as_array).map_or(0, Vec::len);
+    let who = match (assigned.is_empty(), direction.get("yours").and_then(Value::as_bool).unwrap_or(true)) {
+        (true, _) => "anyone".to_string(),
+        (false, true) => format!("assigned to you ({})", assigned.join(", ")),
+        (false, false) => format!("assigned to {}, not you", assigned.join(", ")),
+    };
+    format!("{}, priority {}, {who}, {left} function(s) and {} variant(s) of budget left", text("state"), number("priority"), number("budget_left"))
 }
 
 /// The local sweep, run in the contributor's checkout.
@@ -157,6 +186,13 @@ mod tests {
         let broken = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"no such method"}}"#;
         assert_eq!(parse_answer(broken).unwrap_err(), "no such method");
         assert!(parse_answer("<html>").is_err());
+    }
+
+    #[test]
+    fn a_jobs_steering_reads_as_one_line() {
+        let direction = json!({ "state": "paused", "priority": 7, "assigned": ["alice"], "yours": false, "functions_left": ["a", "b"], "budget_left": 40 });
+        assert_eq!(direction_line(&direction), "paused, priority 7, assigned to alice, not you, 2 function(s) and 40 variant(s) of budget left");
+        assert!(direction_line(&Value::Null).starts_with("open, priority 0, anyone"));
     }
 
     #[test]

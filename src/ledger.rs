@@ -31,6 +31,31 @@ pub struct Shard {
     pub last: u32,
 }
 
+/// Whether contributors may work on a job. The owner sets it; a job starts open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobState {
+    Open,
+    /// Listed, but nothing is accepted until the owner opens it again.
+    Paused,
+    /// Finished or given up: not listed and nothing is accepted.
+    Closed,
+}
+
+impl JobState {
+    pub fn name(self) -> &'static str {
+        match self {
+            JobState::Open => "open",
+            JobState::Paused => "paused",
+            JobState::Closed => "closed",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<JobState> {
+        [JobState::Open, JobState::Paused, JobState::Closed].into_iter().find(|state| state.name() == text)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Event {
@@ -52,6 +77,18 @@ pub enum Event {
     /// A cleanup of the exact match `from` was proven to compile to the same bytes.
     Tidied { at: u64, job: String, from: String, edit_hash: String, objects: u32 },
     Gated { at: u64, job: String, edit_hash: String, verdict: String, rules: Vec<String> },
+    /// The owner steered a job. A field left out keeps its earlier value.
+    Directed {
+        at: u64,
+        job: String,
+        #[serde(default)]
+        state: Option<JobState>,
+        #[serde(default)]
+        priority: Option<u32>,
+        /// The only contributors who may work on the job. Empty means anyone.
+        #[serde(default)]
+        assigned: Option<Vec<String>>,
+    },
 }
 
 pub fn parse_ledger(jsonl: &str) -> Result<Vec<Event>, String> {
@@ -218,6 +255,64 @@ pub fn exact_matches(events: &[Event], job: &str) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+/// How the owner has steered a job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Direction {
+    pub state: JobState,
+    /// Higher is worked first.
+    pub priority: u32,
+    /// The only contributors who may work on the job. Empty means anyone.
+    pub assigned: Vec<String>,
+}
+
+impl Direction {
+    pub fn allows(&self, contributor: &str) -> bool {
+        self.assigned.is_empty() || self.assigned.iter().any(|login| login == contributor)
+    }
+}
+
+/// The owner's latest word on a job: open, priority 0 and unassigned until said otherwise.
+/// A revoked contributor drops off the list; a list emptied that way frees the job for anyone.
+pub fn direction(events: &[Event], job: &str) -> Direction {
+    let mut current = Direction { state: JobState::Open, priority: 0, assigned: Vec::new() };
+    for event in events {
+        let Event::Directed { job: j, state, priority, assigned, .. } = event else { continue };
+        if j != job {
+            continue;
+        }
+        current.state = state.unwrap_or(current.state);
+        current.priority = priority.unwrap_or(current.priority);
+        if let Some(logins) = assigned {
+            current.assigned = logins.clone();
+        }
+    }
+    let gone = revoked(events);
+    current.assigned.retain(|login| !gone.contains(login.as_str()));
+    current
+}
+
+/// The functions of a job that no verified variant matches exactly yet.
+pub fn unsolved(events: &[Event], job: &str, functions: &[String]) -> Vec<String> {
+    let board = leaderboard(events, job);
+    functions.iter().filter(|function| !board.get(*function).is_some_and(|standing| standing.exact)).cloned().collect()
+}
+
+/// When each trusted contributor last handed something in or took a range on a job.
+pub fn last_active(events: &[Event], job: &str) -> BTreeMap<String, u64> {
+    let gone = revoked(events);
+    let mut seen = BTreeMap::new();
+    for event in events {
+        let (Event::Attempt { at, contributor, job: j, .. } | Event::Leased { at, contributor, job: j, .. }) = event else {
+            continue;
+        };
+        if j == job && !gone.contains(contributor.as_str()) {
+            let latest = seen.entry(contributor.clone()).or_insert(*at);
+            *latest = (*latest).max(*at);
+        }
+    }
+    seen
 }
 
 pub fn split(first: u32, last: u32, size: u32) -> Vec<Shard> {
@@ -422,5 +517,44 @@ mod tests {
         events.push(lease("bob", shards[1], 1300));
         assert_eq!(next_shard(&events, "tree-draw", "unused-locals", &shards, 1400), None);
         assert_eq!(next_shard(&events, "tree-draw", "unused-locals", &shards, 2000), Some(shards[1]));
+    }
+
+    #[test]
+    fn the_owners_latest_word_on_each_field_stands() {
+        let directed = |state, priority, assigned: Option<&[&str]>| Event::Directed {
+            at: 1,
+            job: "tree".into(),
+            state,
+            priority,
+            assigned: assigned.map(|logins| logins.iter().map(|login| login.to_string()).collect()),
+        };
+        assert_eq!(direction(&[], "tree"), Direction { state: JobState::Open, priority: 0, assigned: vec![] });
+        let mut events = vec![
+            directed(Some(JobState::Paused), Some(5), None),
+            directed(None, None, Some(&["alice", "bob"])),
+            directed(Some(JobState::Open), None, None),
+            Event::Directed { at: 2, job: "other".into(), state: Some(JobState::Closed), priority: Some(9), assigned: None },
+        ];
+        let current = direction(&events, "tree");
+        assert_eq!((current.state, current.priority), (JobState::Open, 5));
+        assert!(current.allows("alice") && !current.allows("carol"));
+        events.push(Event::Revoked { at: 3, contributor: "alice".into() });
+        assert_eq!(direction(&events, "tree").assigned, ["bob"]);
+        events.push(directed(None, None, Some(&[])));
+        assert!(direction(&events, "tree").allows("carol"));
+        let line = r#"{"kind":"directed","at":1,"job":"tree","priority":3}"#;
+        assert_eq!(parse_ledger(line).unwrap(), [Event::Directed { at: 1, job: "tree".into(), state: None, priority: Some(3), assigned: None }]);
+    }
+
+    #[test]
+    fn a_function_is_solved_once_a_verified_variant_matches_it_exactly() {
+        let result = |function: &str, exact| FunctionResult { function: function.into(), score: Some(99.0), exact, code_hash: "aa".into() };
+        let events = vec![
+            Event::Attempt { at: 4, contributor: "alice".into(), job: "tree".into(), edit_hash: "h".into(), results: vec![], error: None },
+            Event::Verified { at: 5, job: "tree".into(), edit_hash: "h".into(), results: vec![result("Draw", true), result("Grow", false)] },
+        ];
+        let functions = ["Draw".to_string(), "Grow".to_string(), "Fall".to_string()];
+        assert_eq!(unsolved(&events, "tree", &functions), ["Grow", "Fall"]);
+        assert_eq!(last_active(&events, "tree").get("alice"), Some(&4));
     }
 }

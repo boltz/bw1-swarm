@@ -11,7 +11,7 @@ use std::sync::Arc;
 use swarm::client::{self, Client};
 use swarm::coordinator::{self, Coordinator};
 use std::collections::{BTreeMap, BTreeSet};
-use swarm::{filter, gate, job, sweep, tidy, variant, verify};
+use swarm::{filter, gate, job, sweep, tidy, unit, variant, verify};
 
 #[derive(Parser)]
 #[command(about = "Coordinates contributor agents on the Black & White 1 decompilation")]
@@ -72,8 +72,60 @@ enum Command {
         #[arg(long, default_value_t = 3600)]
         ttl: u64,
     },
-    /// Contributor: list the jobs the coordinator has open.
+    /// Contributor: list the jobs the owner has up, highest priority first.
     Jobs,
+    /// Contributor: the job the owner most wants you on.
+    Next,
+    /// Owner: write a job for a whole unit, holding every function the report scores below 100.
+    JobForUnit {
+        /// A built checkout at the commit the job is based on.
+        #[arg(long)]
+        repo: PathBuf,
+        /// Source file of the unit, such as src/Black/Tree.cpp. Repeat for more units.
+        #[arg(long, required = true)]
+        source: Vec<String>,
+        /// The folder to write `<id>.json` into, such as DATA/jobs.
+        #[arg(long)]
+        out: PathBuf,
+        /// The job id, for one --source. Otherwise the file name in lower case.
+        #[arg(long)]
+        id: Option<String>,
+        /// The progress report, if not build/BW1W120/report.json in the checkout.
+        #[arg(long)]
+        report: Option<PathBuf>,
+        #[arg(long, default_value_t = unit::DEFAULT_BUDGET)]
+        budget: u32,
+        /// inline_budget, scheduling, symbol_numbering, source_difference or unclassified.
+        #[arg(long, default_value = "unclassified")]
+        class: String,
+        /// Replace a job file that is already there.
+        #[arg(long)]
+        replace: bool,
+    },
+    /// Owner: open, pause or close a job, set its priority, or say who may work on it.
+    SetJob {
+        #[arg(long)]
+        data: PathBuf,
+        #[arg(long)]
+        job: String,
+        /// open, paused or closed.
+        #[arg(long)]
+        state: Option<String>,
+        /// Higher is worked first; jobs start at 0.
+        #[arg(long)]
+        priority: Option<u32>,
+        /// GitHub logins, separated by commas: only they may work on the job.
+        #[arg(long, conflicts_with = "unassign")]
+        assign: Option<String>,
+        /// Let anyone work on the job again.
+        #[arg(long)]
+        unassign: bool,
+    },
+    /// Owner: every job with its state, priority, progress, budget and who is on it.
+    Overview {
+        #[arg(long)]
+        data: PathBuf,
+    },
     /// Contributor: a job's budget, queue and best verified scores.
     Status {
         #[arg(long)]
@@ -460,6 +512,95 @@ fn verify_run(args: VerifyArgs) -> Result<(), String> {
     Ok(())
 }
 
+struct UnitJobArgs {
+    repo: PathBuf,
+    sources: Vec<String>,
+    out: PathBuf,
+    id: Option<String>,
+    report: Option<PathBuf>,
+    budget: u32,
+    class: String,
+    replace: bool,
+}
+
+fn write_unit_jobs(args: UnitJobArgs) -> Result<(), String> {
+    if args.id.is_some() && args.sources.len() != 1 {
+        return Err("--id names one job, so give one --source".to_string());
+    }
+    let class: job::DifferenceClass =
+        serde_json::from_value(serde_json::Value::String(args.class.clone())).map_err(|_| format!("no class {:?}", args.class))?;
+    let repo_text = args.repo.to_str().ok_or("the checkout path is not valid UTF-8")?;
+    let head = capture("git", &["-C", repo_text, "rev-parse", "HEAD"])?;
+    let report = read(&args.report.clone().unwrap_or_else(|| args.repo.join(unit::REPORT_PATH)))?;
+    let mut written = Vec::new();
+    for source in &args.sources {
+        let found = unit::unit_functions(&report, source)?;
+        let id = args.id.clone().unwrap_or_else(|| unit::default_id(source));
+        if found.unnamed > 0 {
+            println!("{source}: {} unmatched function(s) have no name yet (fn_...) and are left out", found.unnamed);
+        }
+        if found.unmatched.is_empty() {
+            println!("{source}: none of its {} function(s) is left for a job; no job written", found.total);
+            continue;
+        }
+        let job = unit::unit_job(&id, source, &head, class, args.budget, found.unmatched);
+        let problems = job::check_job(&job);
+        if !problems.is_empty() {
+            return Err(format!("{source}:\n  {}", problems.join("\n  ")));
+        }
+        let path = args.out.join(format!("{id}.json"));
+        if path.exists() && !args.replace {
+            return Err(format!("{} is already there; pass --replace or another --id", path.display()));
+        }
+        written.push((path, job, found.total, found.ambiguous));
+    }
+    fs::create_dir_all(&args.out).map_err(|e| format!("{}: {e}", args.out.display()))?;
+    for (path, job, total, ambiguous) in written {
+        let text = serde_json::to_string_pretty(&job).map_err(|e| e.to_string())?;
+        fs::write(&path, text + "\n").map_err(|e| format!("{}: {e}", path.display()))?;
+        println!("{}: {} of {total} function(s) of {} left to match, at {}", job.id, job.functions.len(), job.source, &job.base_commit[..12]);
+        for name in ambiguous {
+            println!("  left out, its name is part of another function's: {name}");
+        }
+    }
+    Ok(())
+}
+
+fn ago(at: u64, now: u64) -> String {
+    let seconds = now.saturating_sub(at);
+    match seconds {
+        0..=119 => format!("{seconds}s ago"),
+        120..=7199 => format!("{}m ago", seconds / 60),
+        7200..=172_799 => format!("{}h ago", seconds / 3600),
+        _ => format!("{}d ago", seconds / 86_400),
+    }
+}
+
+fn show_overview(data: &Path) -> Result<(), String> {
+    let rows = Coordinator::new(data).overview()?;
+    if rows.is_empty() {
+        println!("no jobs");
+    }
+    let at = now();
+    for row in rows {
+        let total = row.job.functions.len();
+        let score = row.mean_score.map_or("no verified scores".to_string(), |mean| format!("mean best score {mean:.2}"));
+        println!("{:<7} p{:<3} {}  {}", row.direction.state.name(), row.direction.priority, row.job.id, row.job.source);
+        println!("    {} of {total} function(s) matched, {score}", total - row.left);
+        println!("    {} of {} variants spent, {} waiting for the verifier", row.spent, row.job.budget, row.waiting);
+        if !row.direction.assigned.is_empty() {
+            println!("    assigned to: {}", row.direction.assigned.join(", "));
+        }
+        let mut active: Vec<(String, u64)> = row.active.into_iter().collect();
+        active.sort_by(|a, b| b.1.cmp(&a.1));
+        if !active.is_empty() {
+            let list: Vec<String> = active.iter().map(|(login, last)| format!("{login} ({})", ago(*last, at))).collect();
+            println!("    worked by: {}", list.join(", "));
+        }
+    }
+    Ok(())
+}
+
 fn connect() -> Result<Client, String> {
     let variable = |name: &str| std::env::var(name).unwrap_or_default();
     let url = variable(client::URL_VARIABLE);
@@ -472,6 +613,9 @@ fn show_status(client: &Client, job: &str) -> Result<(), String> {
     let number = |name: &str| status.get(name).and_then(serde_json::Value::as_u64).unwrap_or(0);
     let budget = status.pointer("/job/budget").and_then(serde_json::Value::as_u64).unwrap_or(0);
     println!("{job}: {} of {budget} variants spent, {} waiting for the verifier", number("spent"), number("waiting_for_verifier"));
+    if let Some(direction) = status.get("direction") {
+        println!("{}", client::direction_line(direction));
+    }
     let best = status.get("verified_best").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
     if best.is_empty() {
         println!("no verified results yet");
@@ -487,10 +631,32 @@ fn show_status(client: &Client, job: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn show_job(job: &job::Job, direction: &serde_json::Value) {
+    let class = serde_json::to_value(job.class).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+    println!("{}  {}  [{}]  budget {}  at {}", job.id, job.source, class, job.budget, &job.base_commit[..12.min(job.base_commit.len())]);
+    println!("    {}", client::direction_line(direction));
+    let left: Vec<&str> = direction.get("functions_left").and_then(serde_json::Value::as_array).map(|list| list.iter().filter_map(serde_json::Value::as_str).collect()).unwrap_or_default();
+    if left.len() == job.functions.len() || direction.is_null() {
+        println!("    functions: {}", job.functions.join(", "));
+    } else {
+        println!("    functions left: {}", left.join(", "));
+    }
+    for sweep in &job.sweeps {
+        println!("    countable sweep: {} ({} to {})", sweep.name, sweep.first, sweep.last);
+    }
+}
+
 fn sweep_and_submit(job_id: &str, variants_path: &Path, repo: &Path, jobs: u32, dry_run: bool) -> Result<(), String> {
     let variants = load_variants(variants_path)?;
     let client = connect()?;
-    let job = client.job(job_id)?;
+    let (job, direction) =
+        client.listing()?.into_iter().find(|(job, _)| job.id == job_id).ok_or(format!("no job {job_id:?}; run `swarm jobs`"))?;
+    let open = direction.get("state").and_then(serde_json::Value::as_str).is_none_or(|state| state == "open");
+    let yours = direction.get("yours").and_then(serde_json::Value::as_bool).unwrap_or(true);
+    let workable = open && yours;
+    if !dry_run && !workable {
+        return Err(format!("{job_id} is not yours to work on now ({}); run `swarm next`", client::direction_line(&direction)));
+    }
     let repo_text = repo.to_str().ok_or("the checkout path is not valid UTF-8")?;
     let head = capture("git", &["-C", repo_text, "rev-parse", "HEAD"])?;
     let status = capture("git", &["-C", repo_text, "status", "--porcelain", "--", "src", "include"])?;
@@ -1041,15 +1207,39 @@ fn run(cli: Cli) -> Result<(), String> {
             }
         }
         Command::Jobs => {
-            for job in connect()?.jobs()? {
-                let class = serde_json::to_value(job.class).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
-                println!("{}  {}  [{}]  budget {}  at {}", job.id, job.source, class, job.budget, &job.base_commit[..12.min(job.base_commit.len())]);
-                println!("    functions: {}", job.functions.join(", "));
-                for sweep in &job.sweeps {
-                    println!("    countable sweep: {} ({} to {})", sweep.name, sweep.first, sweep.last);
-                }
+            for (job, direction) in connect()?.listing()? {
+                show_job(&job, &direction);
             }
         }
+        Command::Next => {
+            let answer = connect()?.call("next_job", &serde_json::json!({}))?;
+            match serde_json::from_value::<Option<job::Job>>(answer.get("job").cloned().unwrap_or_default()) {
+                Ok(Some(job)) => show_job(&job, answer.get("direction").unwrap_or(&serde_json::Value::Null)),
+                Ok(None) => println!("no job for you now: everything is matched, spent, paused or assigned to others"),
+                Err(e) => return Err(format!("unreadable answer: {e}")),
+            }
+        }
+        Command::JobForUnit { repo, source, out, id, report, budget, class, replace } => {
+            write_unit_jobs(UnitJobArgs { repo, sources: source, out, id, report, budget, class, replace })?;
+        }
+        Command::SetJob { data, job, state, priority, assign, unassign } => {
+            let state = match state {
+                Some(text) => Some(ledger::JobState::parse(&text).ok_or(format!("state must be open, paused or closed, not {text:?}"))?),
+                None => None,
+            };
+            let assigned = match (assign, unassign) {
+                (Some(list), _) => Some(list.split(',').map(|login| login.trim().to_string()).filter(|login| !login.is_empty()).collect::<Vec<_>>()),
+                (None, true) => Some(Vec::new()),
+                (None, false) => None,
+            };
+            if assigned.as_ref().is_some_and(Vec::is_empty) && !unassign {
+                return Err("--assign needs at least one login; use --unassign to free the job".to_string());
+            }
+            let now_is = Coordinator::new(&data).direct(&job, state, priority, assigned, now())?;
+            let who = if now_is.assigned.is_empty() { "anyone".to_string() } else { now_is.assigned.join(", ") };
+            println!("{job}: {}, priority {}, for {who}", now_is.state.name(), now_is.priority);
+        }
+        Command::Overview { data } => show_overview(&data)?,
         Command::Status { job } => show_status(&connect()?, &job)?,
         Command::Sweep { job, variants, repo, jobs, dry_run } => sweep_and_submit(&job, &variants, &repo, jobs, dry_run)?,
         Command::TakeShard { job, sweep, size } => {

@@ -6,7 +6,7 @@
 
 use crate::filter;
 use crate::job::{self, Job};
-use crate::ledger::{self, Event, Shard};
+use crate::ledger::{self, Direction, Event, JobState, Shard};
 use crate::sweep::{self, SweepOutput};
 use crate::variant::{self, Edit, Variant};
 use serde_json::{json, Value};
@@ -115,6 +115,32 @@ pub fn attempts(
         return Err(format!("job {} has a budget of {} variants and {spent} are spent", job.id, job.budget));
     }
     Ok(submission)
+}
+
+/// One job as the owner's overview shows it.
+pub struct OverviewRow {
+    pub job: Job,
+    pub direction: Direction,
+    /// Functions no verified variant matches exactly yet.
+    pub left: usize,
+    /// Mean of the best verified score per function, counting an unscored function as 0.
+    pub mean_score: Option<f64>,
+    pub spent: usize,
+    pub waiting: usize,
+    /// When each contributor last handed something in or took a range.
+    pub active: BTreeMap<String, u64>,
+}
+
+/// What a contributor is told about the owner's steering of a job.
+fn direction_json(events: &[Event], job: &Job, direction: &Direction, contributor: &str) -> Value {
+    json!({
+        "state": direction.state,
+        "priority": direction.priority,
+        "assigned": direction.assigned,
+        "yours": direction.allows(contributor),
+        "functions_left": ledger::unsolved(events, &job.id, &job.functions),
+        "budget_left": (job.budget as usize).saturating_sub(ledger::tried(events, &job.id).len()),
+    })
 }
 
 pub struct Coordinator {
@@ -241,11 +267,108 @@ impl Coordinator {
         fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))
     }
 
-    fn list_jobs(&self) -> Result<Value, String> {
-        Ok(json!({ "jobs": self.jobs()? }))
+    /// Jobs that are not closed, the owner's highest priority first.
+    fn listed(&self, events: &[Event]) -> Result<Vec<(Job, Direction)>, String> {
+        let mut listed: Vec<(Job, Direction)> = self
+            .jobs()?
+            .into_iter()
+            .map(|job| {
+                let direction = ledger::direction(events, &job.id);
+                (job, direction)
+            })
+            .filter(|(_, direction)| direction.state != JobState::Closed)
+            .collect();
+        listed.sort_by(|(a, x), (b, y)| y.priority.cmp(&x.priority).then_with(|| a.id.cmp(&b.id)));
+        Ok(listed)
     }
 
-    fn job_status(&self, args: &Value) -> Result<Value, String> {
+    fn list_jobs(&self, contributor: &str) -> Result<Value, String> {
+        let events = ledger::read_file(&self.ledger_path())?;
+        let listed = self.listed(&events)?;
+        let direction: serde_json::Map<String, Value> = listed
+            .iter()
+            .map(|(job, direction)| (job.id.clone(), direction_json(&events, job, direction, contributor)))
+            .collect();
+        let jobs: Vec<&Job> = listed.iter().map(|(job, _)| job).collect();
+        Ok(json!({ "jobs": jobs, "direction": direction }))
+    }
+
+    /// The job the owner most wants this contributor on: their own assignments first, then priority.
+    fn next_job(&self, contributor: &str) -> Result<Value, String> {
+        let events = ledger::read_file(&self.ledger_path())?;
+        let mut workable: Vec<(Job, Direction)> = self
+            .listed(&events)?
+            .into_iter()
+            .filter(|(job, direction)| {
+                direction.state == JobState::Open
+                    && direction.allows(contributor)
+                    && ledger::tried(&events, &job.id).len() < job.budget as usize
+                    && !ledger::unsolved(&events, &job.id, &job.functions).is_empty()
+            })
+            .collect();
+        workable.sort_by_key(|(_, direction)| direction.assigned.is_empty());
+        Ok(match workable.first() {
+            Some((job, direction)) => json!({ "job": job, "direction": direction_json(&events, job, direction, contributor) }),
+            None => json!({ "job": null }),
+        })
+    }
+
+    /// Why this contributor may not spend the job's budget now, if they may not.
+    fn work_problem(events: &[Event], job: &Job, contributor: &str) -> Option<String> {
+        let direction = ledger::direction(events, &job.id);
+        match direction.state {
+            JobState::Paused => Some(format!("job {} is paused by the owner; run `swarm next`", job.id)),
+            JobState::Closed => Some(format!("job {} is closed; run `swarm next`", job.id)),
+            JobState::Open if !direction.allows(contributor) => {
+                Some(format!("job {} is assigned to {}; run `swarm next`", job.id, direction.assigned.join(", ")))
+            }
+            JobState::Open => None,
+        }
+    }
+
+    /// Owner: steer a job. A field left as `None` keeps its value.
+    pub fn direct(&self, job: &str, state: Option<JobState>, priority: Option<u32>, assigned: Option<Vec<String>>, at: u64) -> Result<Direction, String> {
+        if !self.jobs()?.iter().any(|known| known.id == job) {
+            return Err(format!("no job {job:?}"));
+        }
+        if let Some(login) = assigned.iter().flatten().find(|login| !is_github_login(login)) {
+            return Err(format!("contributor must be a GitHub login: {login:?}"));
+        }
+        if state.is_none() && priority.is_none() && assigned.is_none() {
+            return Err("nothing to change: give a state, a priority or an assignment".to_string());
+        }
+        let _turn = self.turn.lock().map_err(|e| e.to_string())?;
+        ledger::append_file(&self.ledger_path(), &[Event::Directed { at, job: job.to_string(), state, priority, assigned }])?;
+        Ok(ledger::direction(&ledger::read_file(&self.ledger_path())?, job))
+    }
+
+    /// Owner: every job, closed ones included, in the order contributors are sent to them.
+    pub fn overview(&self) -> Result<Vec<OverviewRow>, String> {
+        let events = ledger::read_file(&self.ledger_path())?;
+        let mut rows: Vec<OverviewRow> = self
+            .jobs()?
+            .into_iter()
+            .map(|job| {
+                let board = ledger::leaderboard(&events, &job.id);
+                let scores: Vec<f64> = job.functions.iter().map(|function| board.get(function).and_then(|s| s.score).unwrap_or(0.0)).collect();
+                OverviewRow {
+                    direction: ledger::direction(&events, &job.id),
+                    left: ledger::unsolved(&events, &job.id, &job.functions).len(),
+                    mean_score: (!board.is_empty()).then(|| scores.iter().sum::<f64>() / scores.len().max(1) as f64),
+                    spent: ledger::tried(&events, &job.id).len(),
+                    waiting: ledger::unverified(&events, &job.id).len(),
+                    active: ledger::last_active(&events, &job.id),
+                    job,
+                }
+            })
+            .collect();
+        rows.sort_by(|a, b| {
+            (a.direction.state == JobState::Closed, b.direction.priority, &a.job.id).cmp(&(b.direction.state == JobState::Closed, a.direction.priority, &b.job.id))
+        });
+        Ok(rows)
+    }
+
+    fn job_status(&self, contributor: &str, args: &Value) -> Result<Value, String> {
         let job = self.job(args)?;
         let events = ledger::read_file(&self.ledger_path())?;
         let gate = ledger::gate_verdicts(&events, &job.id);
@@ -263,8 +386,10 @@ impl Coordinator {
                 })
             })
             .collect();
+        let direction = ledger::direction(&events, &job.id);
         Ok(json!({
             "job": job,
+            "direction": direction_json(&events, &job, &direction, contributor),
             "spent": ledger::tried(&events, &job.id).len(),
             "waiting_for_verifier": ledger::unverified(&events, &job.id).len(),
             "verified_best": board,
@@ -298,6 +423,9 @@ impl Coordinator {
         let range = job.sweeps.iter().find(|s| s.name == sweep).ok_or("the job has no such sweep")?;
         let _turn = self.turn.lock().map_err(|e| e.to_string())?;
         let events = ledger::read_file(&self.ledger_path())?;
+        if let Some(problem) = Self::work_problem(&events, &job, contributor) {
+            return Err(problem);
+        }
         let Some(shard) = ledger::next_range(&events, &job.id, sweep, range.first, range.last, size, at) else {
             return Ok(json!({ "shard": null }));
         };
@@ -351,6 +479,9 @@ impl Coordinator {
         let output = sweep::parse_sweep_output(text_arg(args, "sweep_output")?)?;
         let _turn = self.turn.lock().map_err(|e| e.to_string())?;
         let events = ledger::read_file(&self.ledger_path())?;
+        if let Some(problem) = Self::work_problem(&events, &job, contributor) {
+            return Err(problem);
+        }
         let submission = attempts(&events, &job, contributor, &variants, &output, at)?;
         for item in &variants {
             let edit_hash = variant::edit_hash(&item.edits);
@@ -373,8 +504,9 @@ impl Coordinator {
 
     fn call(&self, contributor: &str, name: &str, args: &Value, at: u64) -> Result<Value, String> {
         match name {
-            "list_jobs" => self.list_jobs(),
-            "job_status" => self.job_status(args),
+            "list_jobs" => self.list_jobs(contributor),
+            "next_job" => self.next_job(contributor),
+            "job_status" => self.job_status(contributor, args),
             "filter_untried" => self.filter_untried(args),
             "lease_shard" => self.lease_shard(contributor, args, at),
             "finish_shard" => self.finish_shard(contributor, args, at),
@@ -432,10 +564,21 @@ pub fn tools() -> Value {
     let job = json!({ "type": "string", "description": "A job id from list_jobs." });
     let sweep = json!({ "type": "string", "description": "A sweep name from the job." });
     json!([
-        tool("list_jobs", "The jobs open for work: source file, functions, base commit, class of difference, budget and countable sweeps.", json!({}), &[]),
+        tool(
+            "list_jobs",
+            "The jobs the owner has up, highest priority first: source file, functions, base commit, class of difference, budget and countable sweeps. `direction` gives each job's state (open or paused), priority, who it is assigned to, whether you may work on it, and the functions and budget left.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "next_job",
+            "The job the owner most wants you on: one assigned to you, else the highest-priority open job you may work on that has budget and unmatched functions left. `job` is null when there is none.",
+            json!({}),
+            &[],
+        ),
         tool(
             "job_status",
-            "A job's budget spent, variants waiting for the verifier, and the best verified score per function.",
+            "A job's state, priority and assignment, budget spent, variants waiting for the verifier, and the best verified score per function.",
             json!({ "job": job }),
             &["job"],
         ),
@@ -567,6 +710,7 @@ mod tests {
         let mut seen = String::new();
         for (name, args) in [
             ("list_jobs", json!({})),
+            ("next_job", json!({})),
             ("job_status", json!({ "job": "tree-draw" })),
             ("filter_untried", json!({ "job": "tree-draw", "edit_hashes": [hash] })),
             ("lease_shard", json!({ "job": "tree-draw", "sweep": "unused-locals" })),
@@ -596,6 +740,76 @@ mod tests {
         assert_eq!(ledger::read_file(&coordinator.ledger_path()).unwrap().len(), 3);
     }
 
+    fn add_job(coordinator: &Coordinator, id: &str) {
+        let job = json!({ "id": id, "source": "src/Black/Rock.cpp", "functions": ["Roll@Rock"], "base_commit": "a".repeat(40), "class": "unclassified", "budget": 9 });
+        fs::write(coordinator.dir.join(JOBS_DIR).join(format!("{id}.json")), job.to_string()).unwrap();
+    }
+
+    fn listed_ids(coordinator: &Coordinator, who: &str) -> Vec<String> {
+        let answer: Value = serde_json::from_str(&call(coordinator, who, "list_jobs", json!({})).1).unwrap();
+        answer["jobs"].as_array().unwrap().iter().map(|job| job["id"].as_str().unwrap().to_string()).collect()
+    }
+
+    fn next_id(coordinator: &Coordinator, who: &str) -> Value {
+        let answer: Value = serde_json::from_str(&call(coordinator, who, "next_job", json!({})).1).unwrap();
+        answer["job"]["id"].clone()
+    }
+
+    #[test]
+    fn the_owner_orders_pauses_closes_and_assigns_jobs() {
+        let (_scratch, coordinator) = coordinator();
+        add_job(&coordinator, "rock");
+        assert_eq!(listed_ids(&coordinator, "alice"), ["rock", "tree-draw"]);
+        assert_eq!(next_id(&coordinator, "alice"), "rock");
+
+        coordinator.direct("tree-draw", None, Some(5), None, 10).unwrap();
+        assert_eq!(listed_ids(&coordinator, "alice"), ["tree-draw", "rock"]);
+        assert_eq!(next_id(&coordinator, "alice"), "tree-draw");
+
+        coordinator.direct("rock", None, None, Some(vec!["bob".into()]), 11).unwrap();
+        assert_eq!(next_id(&coordinator, "bob"), "rock");
+        assert_eq!(next_id(&coordinator, "alice"), "tree-draw");
+        let rows = "== Roll@Rock\n\x2090.00   5555eeee  baseline  calls: -\n";
+        let hand_in = json!({ "job": "rock", "variants": [], "sweep_output": rows });
+        let (failed, text) = call(&coordinator, "alice", "submit", hand_in.clone());
+        assert!(failed && text.contains("assigned to bob"), "{text}");
+        assert!(!call(&coordinator, "bob", "submit", hand_in.clone()).0);
+
+        coordinator.direct("tree-draw", Some(JobState::Paused), None, None, 12).unwrap();
+        assert_eq!(listed_ids(&coordinator, "alice"), ["tree-draw", "rock"]);
+        assert_eq!(next_id(&coordinator, "alice"), Value::Null);
+        assert!(submit_as_alice(&coordinator).1.contains("paused"));
+        let lease = call(&coordinator, "alice", "lease_shard", json!({ "job": "tree-draw", "sweep": "unused-locals" }));
+        assert!(lease.0 && lease.1.contains("paused"));
+
+        coordinator.direct("rock", Some(JobState::Closed), None, None, 13).unwrap();
+        assert_eq!(listed_ids(&coordinator, "bob"), ["tree-draw"]);
+        assert!(call(&coordinator, "bob", "submit", hand_in).1.contains("closed"));
+        assert!(call(&coordinator, "bob", "job_status", json!({ "job": "rock" })).1.contains("\"state\":\"closed\""));
+
+        coordinator.direct("tree-draw", Some(JobState::Open), None, None, 14).unwrap();
+        assert!(!submit_as_alice(&coordinator).0);
+        assert!(coordinator.direct("no-such-job", Some(JobState::Open), None, None, 15).is_err());
+        assert!(coordinator.direct("rock", None, None, Some(vec!["not a login".into()]), 15).is_err());
+        assert!(coordinator.direct("rock", None, None, None, 15).is_err());
+    }
+
+    #[test]
+    fn a_job_drops_out_of_next_once_matched_and_the_overview_counts_it() {
+        let (_scratch, coordinator) = coordinator();
+        assert!(!submit_as_alice(&coordinator).0);
+        let events = ledger::read_file(&coordinator.ledger_path()).unwrap();
+        let hash = ledger::unverified(&events, "tree-draw").into_iter().find(|hash| *hash != variant::edit_hash(&[])).unwrap();
+        let exact = ledger::FunctionResult { function: "Draw@Tree".into(), score: Some(100.0), exact: true, code_hash: "aa".into() };
+        ledger::append_file(&coordinator.ledger_path(), &[Event::Verified { at: 200, job: "tree-draw".into(), edit_hash: hash, results: vec![exact] }]).unwrap();
+        assert_eq!(next_id(&coordinator, "bob"), Value::Null);
+        let rows = coordinator.overview().unwrap();
+        assert_eq!((rows[0].left, rows[0].spent, rows[0].mean_score), (0, 3, Some(100.0)));
+        assert_eq!(rows[0].active.get("alice"), Some(&100));
+        let status = call(&coordinator, "bob", "job_status", json!({ "job": "tree-draw" })).1;
+        assert!(status.contains("\"functions_left\":[]"), "{status}");
+    }
+
     #[test]
     fn two_contributors_get_different_shards_and_only_the_holder_can_finish_one() {
         let (_scratch, coordinator) = coordinator();
@@ -619,7 +833,7 @@ mod tests {
         assert_eq!(hello["result"]["serverInfo"]["name"], SERVER_NAME);
         assert_eq!(ask(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })), None);
         let listed: Value = serde_json::from_str(&ask(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).unwrap()).unwrap();
-        assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 6);
+        assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 7);
         assert!(ask(json!({ "jsonrpc": "2.0", "id": 2, "method": "resources/list" })).unwrap().contains("-32601"));
         assert!(coordinator.rpc("alice", "not json", 1).unwrap().contains("-32700"));
         assert!(call(&coordinator, "alice", "delete_everything", json!({})).0);

@@ -21,9 +21,13 @@ If `swarm jobs` says the token was refused, stop and tell the user. Do not look 
 
 ## The loop
 
-1. **Pick a job.** `swarm jobs` lists each job's source file, functions, base commit, class of
-   difference and budget. `swarm status --job <id>` shows what is spent and the best verified
-   score per function.
+1. **Take the job the owner points you at.** `swarm next` prints it: a job assigned to you,
+   else the highest-priority open job with budget and unmatched functions left. `swarm jobs`
+   lists them all, highest priority first, with each job's state, who it is assigned to and the
+   functions left. `swarm status --job <id>` shows what is spent and the best verified score
+   per function. Do not work a job that is paused or assigned to someone else: the coordinator
+   refuses it. A job for a whole unit lists every unmatched function by mangled name; pick one
+   or two of the functions left, not all of them at once.
 2. **Stand on the job's commit.** `git checkout <base_commit>` in a clean checkout (a
    `git worktree` keeps your other work apart) and build it. `swarm sweep` refuses a checkout at
    another commit or with changes under `src` or `include`.
@@ -81,6 +85,8 @@ a message.
 
 - **An exact match (`=`) is verified.** Tell the user. The owner turns it into a pull request;
   a swarm variant is not one. It still has to read like Lionhead code (AGENTS.md).
+- **The job is paused, closed or reassigned** while you work: stop, keep your notes, and run
+  `swarm next`.
 - **The budget is nearly spent** and the score has not moved: stop and report what you learned
   about which knobs move the output.
 - **The residual is an x87 operand-order tie-break** (AGENTS.md, Inline expansion): stop.

@@ -79,6 +79,13 @@ bundle)
 	cloud s3 ls "$target/"
 	cloud s3 cp "$target/files.tar.gz" - | gzip -t
 	;;
+binary)
+	target="s3://$(bucket)/bundle/swarm"
+	built="$(dirname "$SWARM_CHECKOUT")/target/release/swarm"
+	# shellcheck disable=SC2086
+	$SWARM_BUILD_SSH "${SWARM_BUILD_SHELL:-} bash -c \"cat $built\"" | cloud s3 cp - "$target"
+	on_server "aws s3 cp $target /tmp/swarm.new && chmod 0755 /tmp/swarm.new && /tmp/swarm.new --help > /dev/null && cp -p /usr/local/bin/swarm /usr/local/bin/swarm.previous && install -m 0755 /tmp/swarm.new /usr/local/bin/swarm && rm /tmp/swarm.new && systemctl restart swarm && sleep 3 && curl -fsS http://127.0.0.1:8787/healthz"
+	;;
 plan)
 	# shellcheck disable=SC2046
 	cloud cloudformation deploy --stack-name "$SERVER_STACK" --template-file server.yaml \
@@ -96,9 +103,23 @@ status)
 	curl -fsS "https://$SWARM_HOST/healthz"
 	;;
 job)
-	name="$(basename "$2")"
-	cloud s3 cp "$2" "s3://$(bucket)/jobs/$name"
-	on_server "aws s3 cp s3://$(bucket)/jobs/$name $DATA/jobs/$name && chown swarm:swarm $DATA/jobs/$name && runuser -u swarm -- swarm job-check $DATA/jobs/$name"
+	shift
+	for file in "$@"; do
+		name="$(basename "$file")"
+		cloud s3 cp "$file" "s3://$(bucket)/jobs/$name"
+		on_server "aws s3 cp s3://$(bucket)/jobs/$name $DATA/jobs/$name && chown swarm:swarm $DATA/jobs/$name && runuser -u swarm -- swarm job-check $DATA/jobs/$name"
+	done
+	;;
+job-for-unit)
+	shift
+	on_server "runuser -u swarm -- swarm job-for-unit --repo $SWARM_CHECKOUT --out $DATA/jobs $*"
+	;;
+set-job)
+	shift
+	on_server "runuser -u swarm -- swarm set-job --data $DATA $*"
+	;;
+overview)
+	on_server "runuser -u swarm -- swarm overview --data $DATA"
 	;;
 token | revoke)
 	command="$1"
@@ -124,7 +145,7 @@ down)
 	cloud cloudformation wait stack-delete-complete --stack-name "$SERVER_STACK"
 	;;
 *)
-	echo "usage: deploy.sh check | files | bundle | plan | up | status | job FILE | token ARGS | revoke ARGS | board ARGS | log [LINES] | stop | start | down" >&2
+	echo "usage: deploy.sh check | files | bundle | binary | plan | up | status | job FILE... | job-for-unit ARGS | set-job ARGS | overview | token ARGS | revoke ARGS | board ARGS | log [LINES] | stop | start | down" >&2
 	exit 2
 	;;
 esac

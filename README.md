@@ -116,7 +116,7 @@ A contributor adds it to their agent with their token:
 claude mcp add --transport http bw1-swarm http://HOST:8787/mcp --header "Authorization: Bearer swarm_..."
 ```
 
-Tools: `list_jobs`, `job_status`, `filter_untried`, `lease_shard`, `finish_shard`, `submit`.
+Tools: `list_jobs`, `next_job`, `job_status`, `filter_untried`, `lease_shard`, `finish_shard`, `submit`.
 
 - No tool returns anything another contributor wrote. Answers hold job files the owner wrote,
   scores, hashes and GitHub logins. Submitted edits go to `data/edits/` for the verifier and the
@@ -128,6 +128,45 @@ Tools: `list_jobs`, `job_status`, `filter_untried`, `lease_shard`, `finish_shard
   `--allow-plain-http`; tokens are bearer tokens and must not cross a network unencrypted.
 - Requests with an `Origin` header are refused, so a web page cannot drive it.
 
+### Telling the swarm which units to work on
+
+A job can cover a whole unit. `job-for-unit` reads the progress report of a built checkout and
+writes a job holding every function of the unit that the report scores below 100, based on the
+checkout's commit:
+
+```sh
+swarm job-for-unit --repo /path/to/checkout --source src/Black/Tree.cpp --out data/jobs
+swarm job-for-unit --repo /path/to/checkout --source src/Black/Tree.cpp --source src/Black/Rock.cpp --out data/jobs
+```
+
+`--id`, `--budget`, `--class` and `--report` override the defaults (the file name in lower
+case, 2000, `unclassified`, `build/BW1W120/report.json`). Padding gaps are skipped. Functions
+the splitter has not named yet (`fn_...`) are left out and counted, because no variant can
+produce their symbol.
+
+The owner then steers each job. Nothing restarts; the next request sees the change.
+
+```sh
+swarm set-job --data data --job tree --priority 10          # higher is worked first; jobs start at 0
+swarm set-job --data data --job tree --state paused         # open, paused or closed
+swarm set-job --data data --job tree --assign alice,bob     # only they may work on it
+swarm set-job --data data --job tree --unassign
+swarm overview --data data
+```
+
+- `list_jobs` returns jobs highest priority first, with each job's state, priority, assignment,
+  and the functions and budget left.
+- `next_job` answers one contributor: a job assigned to them, else the highest-priority open job
+  they may work on that still has budget and unmatched functions.
+- A paused job stays listed but takes no submissions or ranges. A closed job is not listed.
+  An assigned job refuses everyone else. `job_status` still answers for all of them.
+- A function counts as matched once the verifier records an exact match for it.
+- `overview` shows every job: state, priority, functions matched, mean best score, budget
+  spent, variants waiting for the verifier, who is assigned and who last worked on it.
+
+Each change is one `directed` line in the ledger, so the history of what the owner asked for is
+kept with everything else.
+
 Sign-in is by issued token tied to a GitHub login. GitHub's own sign-in needs an OAuth app on
 the owner's account and is not built yet.
 
@@ -136,7 +175,8 @@ the owner's account and is not built yet.
 With `SWARM_URL` and `SWARM_TOKEN` set (the token is never taken on the command line):
 
 ```sh
-swarm jobs
+swarm jobs                                                      # highest priority first
+swarm next                                                      # the job the owner wants you on
 swarm status --job tree-draw
 swarm sweep --job tree-draw --variants variants.json            # --dry-run hands nothing in
 swarm take-shard --job tree-draw --sweep unused-locals
@@ -261,10 +301,14 @@ Day to day:
 
 ```sh
 deploy/aws/deploy.sh job examples/job.json
+deploy/aws/deploy.sh job-for-unit --source src/Black/Tree.cpp    # from the server checkout's report
+deploy/aws/deploy.sh set-job --job tree --priority 10
+deploy/aws/deploy.sh overview
 deploy/aws/deploy.sh token --contributor some-login
 deploy/aws/deploy.sh revoke --contributor some-login
 deploy/aws/deploy.sh board --job some-job
 deploy/aws/deploy.sh log 100
+deploy/aws/deploy.sh binary    # put a newly built swarm on the server and restart the service
 deploy/aws/deploy.sh stop      # stops compute charges; start brings it back
 deploy/aws/deploy.sh down      # removes the server; the bucket and its backups stay
 ```
