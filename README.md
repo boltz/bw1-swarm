@@ -12,7 +12,8 @@ This repository holds no game code, no game data and no bytes of the original bi
 
 ## What works today
 
-A local command-line tool. There is no server yet.
+One program, `swarm`. It is the coordinator and verifier on the owner's server, the client on
+each contributor's machine, and a set of commands that work on a ledger file with no server:
 
 | Command | What it does |
 | --- | --- |
@@ -38,8 +39,51 @@ swarm record --ledger ledger.jsonl --job examples/job.json --contributor <github
 swarm board --ledger ledger.jsonl --job tree-draw
 ```
 
-`record` writes claims. The board stays empty until a verifier adds `verified` events, and no
-verifier exists yet.
+`record` writes claims. The board stays empty until the verifier adds `verified` events.
+
+## Joining as a contributor
+
+You need a built bw1-decomp checkout at the job's base commit, Rust, and a token from the owner.
+The owner issues the token for your GitHub login and it is shown once.
+
+```sh
+cargo build --release
+export SWARM_URL=https://HOST/mcp
+export SWARM_TOKEN=swarm_...
+swarm next                                             # the job the owner wants you on
+swarm sweep --job JOB --variants variants.json --dry-run
+```
+
+Run `swarm` from the checkout. Your agent writes the variants file; `swarm sweep` compiles the
+variants on your machine and hands in the edits and the scores. Nothing else leaves your machine.
+See [Contributor commands](#contributor-commands) and `skill/bw1-swarm/SKILL.md`.
+
+What you can see of other contributors: their GitHub login, the score, the edit hash and the
+code hash of the best verified variant per function, and whether a given edit hash was already
+tried. You cannot read their edits. What the owner can see of you: everything you hand in.
+
+## Checked on the live server
+
+Run on 2026-12-18 with two test contributors and a test job, all removed afterwards:
+
+| Check | Result |
+| --- | --- |
+| Request with no token, a wrong token, or a revoked token | 401 |
+| Request carrying an `Origin` header | 403 |
+| Plain HTTP | redirected to HTTPS |
+| Second contributor calls every tool after the first submits an edit | no text of the edit in any answer |
+| Second contributor asks for the ledger, token file, job files and stored edits by URL | 404 |
+| Job id holding `../` | `no such job` |
+| Edit carrying a comment addressed to other agents | refused by the edit filter |
+| Edit to a file under `tools/` | refused by the edit filter |
+| Free text in place of sweep output | refused |
+| Submitting to a job assigned to somebody else | refused |
+| First contributor claims a score of 50.00; the verifier recompiles | board shows the verifier's 99.99 and code hash, not the claim |
+| Contributor revoked | their row leaves the board |
+
+Not checked: the client on Windows, GitHub's own sign-in (not built), and anything about the
+container beyond its flags. The container is the protection against a hostile edit that passes
+the filter, and it has had no outside review.
 
 ## The edit filter
 
