@@ -1,4 +1,4 @@
-//! The contributor's side: talks to the coordinator and runs sweeps in the contributor's checkout.
+//! The contributor's side: talks to the server and runs sweeps in the contributor's checkout.
 
 use crate::job::Job;
 use crate::variant::{self, Variant};
@@ -43,17 +43,17 @@ pub fn request_body(tool: &str, arguments: &Value) -> String {
         .to_string()
 }
 
-/// The tool's answer out of the coordinator's reply, or what it said went wrong.
+/// The tool's answer out of the server's reply, or what it said went wrong.
 pub fn parse_answer(reply: &str) -> Result<Value, String> {
-    let reply: Value = serde_json::from_str(reply).map_err(|_| "the coordinator's reply is not JSON".to_string())?;
+    let reply: Value = serde_json::from_str(reply).map_err(|_| "the server's reply is not JSON".to_string())?;
     if let Some(message) = reply.pointer("/error/message").and_then(Value::as_str) {
         return Err(message.to_string());
     }
-    let text = reply.pointer("/result/content/0/text").and_then(Value::as_str).ok_or("the coordinator's reply has no result")?;
+    let text = reply.pointer("/result/content/0/text").and_then(Value::as_str).ok_or("the server's reply has no result")?;
     if reply.pointer("/result/isError").and_then(Value::as_bool).unwrap_or(false) {
         return Err(text.to_string());
     }
-    serde_json::from_str(text).map_err(|_| "the coordinator's result is not JSON".to_string())
+    serde_json::from_str(text).map_err(|_| "the server's result is not JSON".to_string())
 }
 
 pub struct Client {
@@ -68,7 +68,7 @@ impl Client {
             return Err(problem);
         }
         if token.is_empty() {
-            return Err(format!("set {TOKEN_VARIABLE} to the token the maintainer gave you"));
+            return Err(format!("set {TOKEN_VARIABLE} to the token the coordinator gave you"));
         }
         Ok(Client { url: url.to_string(), token: token.to_string() })
     }
@@ -82,8 +82,8 @@ impl Client {
             .send_string(&request_body(tool, arguments));
         match sent {
             Ok(response) => parse_answer(&response.into_string().map_err(|e| e.to_string())?),
-            Err(ureq::Error::Status(401, _)) => Err("the coordinator refused the token".to_string()),
-            Err(ureq::Error::Status(code, _)) => Err(format!("the coordinator answered HTTP {code}")),
+            Err(ureq::Error::Status(401, _)) => Err("the server refused the token".to_string()),
+            Err(ureq::Error::Status(code, _)) => Err(format!("the server answered HTTP {code}")),
             Err(ureq::Error::Transport(e)) => Err(format!("cannot reach {}: {}", self.url, e.kind())),
         }
     }
@@ -94,7 +94,7 @@ impl Client {
             .map_err(|e| format!("unreadable job list: {e}"))
     }
 
-    /// The listed jobs in the maintainer's order, each with what the coordinator says about its steering.
+    /// The listed jobs in the coordinator's order, each with what the server says about its steering.
     pub fn listing(&self) -> Result<Vec<(Job, Value)>, String> {
         let answer = self.call("list_jobs", &json!({}))?;
         let jobs: Vec<Job> = serde_json::from_value(answer.get("jobs").cloned().unwrap_or(Value::Null))
@@ -122,7 +122,7 @@ impl Client {
     }
 }
 
-/// One line on a job's steering, from the `direction` the coordinator sends with it.
+/// One line on a job's steering, from the `direction` the server sends with it.
 pub fn direction_line(direction: &Value) -> String {
     let text = |name: &str| direction.get(name).and_then(Value::as_str).unwrap_or("open").to_string();
     let number = |name: &str| direction.get(name).and_then(Value::as_u64).unwrap_or(0);

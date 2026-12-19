@@ -1,4 +1,4 @@
-//! The readability gate: what a verified match must clear before the maintainer is shown it as a
+//! The readability gate: what a verified match must clear before the coordinator is shown it as a
 //! candidate. A byte-identical match that reads like compiler output is not a result.
 //!
 //! It fails closed. `pass` needs clean checks and a judge that said pass; anything short of that

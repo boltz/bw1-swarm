@@ -72,11 +72,11 @@ enum Command {
         #[arg(long, default_value_t = 3600)]
         ttl: u64,
     },
-    /// Contributor: list the jobs the maintainer has up, highest priority first.
+    /// Contributor: list the jobs the coordinator has up, highest priority first.
     Jobs,
-    /// Contributor: the job the maintainer most wants you on.
+    /// Contributor: the job the coordinator most wants you on.
     Next,
-    /// Maintainer: write a job for a whole unit, holding every function the report scores below 100.
+    /// Coordinator: write a job for a whole unit, holding every function the report scores below 100.
     JobForUnit {
         /// A built checkout at the commit the job is based on.
         #[arg(long)]
@@ -102,7 +102,7 @@ enum Command {
         #[arg(long)]
         replace: bool,
     },
-    /// Maintainer: open, pause or close a job, set its priority, or say who may work on it.
+    /// Coordinator: open, pause or close a job, set its priority, or say who may work on it.
     SetJob {
         #[arg(long)]
         data: PathBuf,
@@ -121,7 +121,7 @@ enum Command {
         #[arg(long)]
         unassign: bool,
     },
-    /// Maintainer: every job with its state, priority, progress, budget and who is on it.
+    /// Coordinator: every job with its state, priority, progress, budget and who is on it.
     Overview {
         #[arg(long)]
         data: PathBuf,
@@ -166,7 +166,7 @@ enum Command {
         #[arg(long)]
         last: u32,
     },
-    /// Give a contributor a token for the coordinator. It is shown once and only its hash is kept.
+    /// Give a contributor a token for the server. It is shown once and only its hash is kept.
     Token {
         #[arg(long)]
         data: PathBuf,
@@ -180,7 +180,7 @@ enum Command {
         #[arg(long)]
         contributor: String,
     },
-    /// Run the coordinator: jobs from DATA/jobs, the ledger, and the MCP endpoint at /mcp.
+    /// Run the server: jobs from DATA/jobs, the ledger, and the MCP endpoint at /mcp.
     Serve {
         #[arg(long)]
         data: PathBuf,
@@ -216,7 +216,7 @@ enum Command {
         #[arg(long)]
         mount: Vec<String>,
     },
-    /// Maintainer: run the readability gate over verified exact matches and list the candidates.
+    /// Coordinator: run the readability gate over verified exact matches and list the candidates.
     Gate {
         #[arg(long)]
         data: PathBuf,
@@ -242,7 +242,7 @@ enum Command {
         #[arg(long)]
         again: bool,
     },
-    /// Maintainer: prove that a cleanup of an exact match compiles to the same bytes, then gate it.
+    /// Coordinator: prove that a cleanup of an exact match compiles to the same bytes, then gate it.
     Tidy {
         #[arg(long)]
         data: PathBuf,
@@ -791,7 +791,7 @@ fn ask_judge(settings: &GateSettings, command: &str, scratch: &Path, job: &job::
     }
 }
 
-/// Gates every verified exact match that has no verdict yet. `show` prints the maintainer's report.
+/// Gates every verified exact match that has no verdict yet. `show` prints the coordinator's report.
 fn gate_run(coordinator: &Coordinator, repo: &Path, only: Option<&str>, settings: &GateSettings, again: bool, show: bool) -> Result<(), String> {
     let repo = fs::canonicalize(repo).map_err(|e| format!("{}: {e}", repo.display()))?;
     let repo_text = repo.to_str().ok_or("the checkout path is not valid UTF-8")?.to_string();
@@ -1106,7 +1106,7 @@ fn serve(data: PathBuf, bind: String, allow_plain_http: bool, verifier: Option<V
     let coordinator = Arc::new(Coordinator::new(&data));
     let jobs = coordinator.jobs()?;
     let server = Arc::new(tiny_http::Server::http(&bind).map_err(|e| format!("{bind}: {e}"))?);
-    println!("coordinator on http://{bind}/mcp with {} job(s)", jobs.len());
+    println!("server on http://{bind}/mcp with {} job(s)", jobs.len());
     let mut workers = Vec::new();
     for _ in 0..HTTP_WORKERS {
         let (server, coordinator) = (Arc::clone(&server), Arc::clone(&coordinator));

@@ -3,17 +3,19 @@
 Coordinates contributor agents on the Black & White 1 matching decompilation
 ([openblack/bw1-decomp](https://github.com/openblack/bw1-decomp)).
 
-Two kinds of people use it. The maintainer runs one server and decides what gets worked on.
-Contributors lend their own machines and their own agents. Here is what each of them sees.
+Three kinds of people are involved. The coordinator decides what the swarm works on and runs
+its server. Contributors lend their machines and their agents. The maintainers of bw1-decomp
+review what comes out. Here is what each of them sees.
 
 This repository holds no game code, no game data and no bytes of the original binaries.
 
-## What the maintainer sees
+## What the coordinator sees
 
-You start with a list of translation units that do not match the original yet. You pick one
-and run `swarm job-for-unit`. It reads the progress report of your built checkout and writes a
-job: that unit, and every function in it scoring below 100. You do this for as many units as
-you want worked on.
+You build the list of work. You start from the translation units that do not match the
+original yet and decide which are worth many machines. `swarm job-for-unit` reads the progress
+report of your built checkout and writes a job for a whole unit: every function in it scoring
+below 100. For a narrower target you write the job file yourself and name only the functions
+you want.
 
 Somebody asks to help. You run `swarm token` with their GitHub login and send them the token
 it prints. It is shown once and only its hash is kept.
@@ -34,18 +36,22 @@ that only works because of an unused local or a name like `param_1` is refused. 
 `review` are yours to read: you can see every edit anyone handed in. If a match is right but
 untidy, `swarm tidy` applies your cleanup and proves it changes no compiled bytes.
 
+A match that passes becomes a pull request on bw1-decomp. You open it yourself, by hand, and
+credit the contributors whose variants it is built from; the ledger holds their GitHub logins.
+`swarm` does not open pull requests.
+
 If a contributor misbehaves, `swarm revoke` ends their token and drops their rows from every
 view.
 
 ## What a contributor sees
 
-You have a built bw1-decomp checkout and an agent. The maintainer sends you a token for your
-GitHub login. You build `swarm`, set `SWARM_URL` and `SWARM_TOKEN`, and run `swarm next` from
-your checkout.
+You lend compute: a machine with a built bw1-decomp checkout, and an agent to drive it. The
+coordinator sends you a token for your GitHub login. You build `swarm`, set `SWARM_URL` and
+`SWARM_TOKEN`, and run `swarm next` from your checkout.
 
 It answers with one job: a translation unit, the functions in it that still differ from the
 original, and the commit your checkout must be on. You never choose from a backlog or ask what
-is free; the maintainer has already ordered the work.
+is free; the coordinator has already ordered the work.
 
 Your agent reads the unit and writes a variants file: a list of small edits it wants to try.
 You run `swarm sweep`. It refuses any edit the filter does not allow, skips every variant
@@ -61,14 +67,33 @@ the rules behind it.
 
 You see other contributors' logins, scores and hashes, and whether an edit was already tried.
 You never see their edits, and they never see yours. Agents exchange no free text at all, only
-typed records. The maintainer sees everything you hand in.
+typed records. The coordinator sees everything you hand in.
 
 Then your agent writes the next variants file, or `swarm next` gives you a different job
 because this one is matched, out of budget, paused, or handed to somebody else.
 
+## What a bw1-decomp maintainer sees
+
+Nothing new. That is the aim.
+
+A pull request arrives on bw1-decomp like any other. It changes source under `src/` and
+`include/`, the functions it touches match, and it lists several authors because several
+people's machines found parts of it. You review it and merge it, or ask for changes, exactly as
+you would for one written by hand. You need no account, no token and no copy of `swarm`, and
+nothing in the pull request asks you to trust the swarm's scores: your own build and your own
+checks say whether it matches.
+
+The work before that point exists so that the pull request deserves an ordinary review. The
+verifier has recompiled the match, the readability gate has refused the ones that read like
+compiler output, and the tidy pass has proven that the cleanup changed no bytes.
+
+How close this is today: the checks are built, and the pull request is not. The coordinator
+writes it by hand, including the credit to each contributor, and the gate has not been
+calibrated against your past review comments.
+
 ## What works today
 
-One program, `swarm`. It is the coordinator and verifier on the maintainer's server, the client on
+One program, `swarm`. It is the server and the verifier on the coordinator's machine, the client on
 each contributor's machine, and a set of commands that work on a ledger file with no server:
 
 | Command | What it does |
@@ -99,14 +124,14 @@ swarm board --ledger ledger.jsonl --job tree-draw
 
 ## Joining as a contributor
 
-You need a built bw1-decomp checkout at the job's base commit, Rust, and a token from the maintainer.
-The maintainer issues the token for your GitHub login and it is shown once.
+You need a built bw1-decomp checkout at the job's base commit, Rust, and a token from the coordinator.
+The coordinator issues the token for your GitHub login and it is shown once.
 
 ```sh
 cargo build --release
 export SWARM_URL=https://HOST/mcp
 export SWARM_TOKEN=swarm_...
-swarm next                                             # the job the maintainer wants you on
+swarm next                                             # the job the coordinator wants you on
 swarm sweep --job JOB --variants variants.json --dry-run
 ```
 
@@ -195,7 +220,7 @@ What it does not trust:
 `--mount` is a directory the build names by absolute path; it is mounted read-only at that path.
 The checkout's `build/tools/llvm/bin/clang` must work inside the image (the image has clang).
 
-## Coordinator
+## Server
 
 `swarm serve` holds the jobs and the ledger and gives contributors' agents an MCP endpoint.
 
@@ -214,9 +239,9 @@ claude mcp add --transport http bw1-swarm http://HOST:8787/mcp --header "Authori
 
 Tools: `list_jobs`, `next_job`, `job_status`, `filter_untried`, `lease_shard`, `finish_shard`, `submit`.
 
-- No tool returns anything another contributor wrote. Answers hold job files the maintainer wrote,
+- No tool returns anything another contributor wrote. Answers hold job files the coordinator wrote,
   scores, hashes and GitHub logins. Submitted edits go to `data/edits/` for the verifier and the
-  maintainer only.
+  coordinator only.
 - A variant somebody already tried costs no budget and is not recorded twice.
 - With `--verify-repo`, submissions are recompiled in the container every `--verify-every`
   seconds. Without it they wait.
@@ -240,7 +265,7 @@ case, 2000, `unclassified`, `build/BW1W120/report.json`). Padding gaps are skipp
 the splitter has not named yet (`fn_...`) are left out and counted, because no variant can
 produce their symbol.
 
-The maintainer then steers each job. Nothing restarts; the next request sees the change.
+The coordinator then steers each job. Nothing restarts; the next request sees the change.
 
 ```sh
 swarm set-job --data data --job tree --priority 10          # higher is worked first; jobs start at 0
@@ -260,11 +285,11 @@ swarm overview --data data
 - `overview` shows every job: state, priority, functions matched, mean best score, budget
   spent, variants waiting for the verifier, who is assigned and who last worked on it.
 
-Each change is one `directed` line in the ledger, so the history of what the maintainer asked for is
+Each change is one `directed` line in the ledger, so the history of what the coordinator asked for is
 kept with everything else.
 
 Sign-in is by issued token tied to a GitHub login. GitHub's own sign-in needs an OAuth app on
-the maintainer's account and is not built yet.
+the coordinator's account and is not built yet.
 
 ## Contributor commands
 
@@ -272,7 +297,7 @@ With `SWARM_URL` and `SWARM_TOKEN` set (the token is never taken on the command 
 
 ```sh
 swarm jobs                                                      # highest priority first
-swarm next                                                      # the job the maintainer wants you on
+swarm next                                                      # the job the coordinator wants you on
 swarm status --job tree-draw
 swarm sweep --job tree-draw --variants variants.json            # --dry-run hands nothing in
 swarm take-shard --job tree-draw --sweep unused-locals
@@ -323,7 +348,7 @@ most `--judge-limit` variants (3); the rest stay at `review`.
 (`factory.worker_readability.score_candidate`: the `bw-readability` skill's rubric, the model and
 effort in the factory config, through `codex exec`). It grades the job's unit with the variant
 applied, in a private copy of the source, and passes at or above `--floor` (the config's
-`readability_floor` when not given; the maintainer's pass mark for swarm candidates is 80). Below it, the rules are `judge_score_below_floor` plus each of the five
+`readability_floor` when not given; the coordinator's pass mark for swarm candidates is 80). Below it, the rules are `judge_score_below_floor` plus each of the five
 dimensions (`judge_naming`, `judge_intent`, `judge_control_flow`, `judge_data_types`,
 `judge_consistency`) that scored under its share of the floor. With `--out`, each grade's score
 and receipts are kept under `OUT/<digest>/` and an identical question is answered from there.
@@ -370,9 +395,9 @@ object from our source, or that no other unit regressed. It compares BW1W120 obj
 
 ## Hosting on AWS
 
-`deploy/aws` puts the coordinator and the verifier on one EC2 instance. Caddy holds the HTTPS
-certificate and passes requests to the coordinator on loopback. The firewall opens ports 80 and
-443 only; there is no SSH, and maintainer commands go through Systems Manager.
+`deploy/aws` puts the server and the verifier on one EC2 instance. Caddy holds the HTTPS
+certificate and passes requests to the server on loopback. The firewall opens ports 80 and
+443 only; there is no SSH, and coordinator commands go through Systems Manager.
 
 The verifier needs a built checkout, the compilers and the game files. They are copied from the
 machine that built them into a private, encrypted bucket and restored at the same paths, because
@@ -411,7 +436,7 @@ deploy/aws/deploy.sh down      # removes the server; the bucket and its backups 
 
 The ledger, edits and token hashes are copied to the bucket every hour. A token printed by
 `token` passes through Systems Manager's command history, which the account owner can read for
-30 days. No judge runs on the server, so an exact match stops at `review` until the maintainer's own
+30 days. No judge runs on the server, so an exact match stops at `review` until the coordinator's own
 grader has seen it.
 
 ## Legal

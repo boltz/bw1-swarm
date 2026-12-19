@@ -1,8 +1,8 @@
-//! The coordinator: jobs, the ledger and the tools contributors' agents call over MCP.
+//! The server: jobs, the ledger and the tools contributors' agents call over MCP.
 //!
 //! No tool hands one contributor anything another contributor wrote. Answers are built from
-//! job files the maintainer wrote, scores, hashes and GitHub logins. Submitted edits are kept for the
-//! verifier and the maintainer, and never served.
+//! job files the coordinator wrote, scores, hashes and GitHub logins. Submitted edits are kept for the
+//! verifier and the coordinator, and never served.
 
 use crate::filter;
 use crate::job::{self, Job};
@@ -117,7 +117,7 @@ pub fn attempts(
     Ok(submission)
 }
 
-/// One job as the maintainer's overview shows it.
+/// One job as the coordinator's overview shows it.
 pub struct OverviewRow {
     pub job: Job,
     pub direction: Direction,
@@ -131,7 +131,7 @@ pub struct OverviewRow {
     pub active: BTreeMap<String, u64>,
 }
 
-/// What a contributor is told about the maintainer's steering of a job.
+/// What a contributor is told about the coordinator's steering of a job.
 fn direction_json(events: &[Event], job: &Job, direction: &Direction, contributor: &str) -> Value {
     json!({
         "state": direction.state,
@@ -254,7 +254,7 @@ impl Coordinator {
         (variant::edit_hash(&edits) == edit_hash).then_some(edits)
     }
 
-    /// Keeps a variant's edits for the verifier, the gate and the maintainer.
+    /// Keeps a variant's edits for the verifier, the gate and the coordinator.
     pub fn store_edits(&self, job: &str, edit_hash: &str, edits: &[Edit]) -> Result<(), String> {
         let path = self.edits_path(job, edit_hash);
         if path.exists() {
@@ -267,7 +267,7 @@ impl Coordinator {
         fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))
     }
 
-    /// Jobs that are not closed, the maintainer's highest priority first.
+    /// Jobs that are not closed, the coordinator's highest priority first.
     fn listed(&self, events: &[Event]) -> Result<Vec<(Job, Direction)>, String> {
         let mut listed: Vec<(Job, Direction)> = self
             .jobs()?
@@ -293,7 +293,7 @@ impl Coordinator {
         Ok(json!({ "jobs": jobs, "direction": direction }))
     }
 
-    /// The job the maintainer most wants this contributor on: their own assignments first, then priority.
+    /// The job the coordinator most wants this contributor on: their own assignments first, then priority.
     fn next_job(&self, contributor: &str) -> Result<Value, String> {
         let events = ledger::read_file(&self.ledger_path())?;
         let mut workable: Vec<(Job, Direction)> = self
@@ -317,7 +317,7 @@ impl Coordinator {
     fn work_problem(events: &[Event], job: &Job, contributor: &str) -> Option<String> {
         let direction = ledger::direction(events, &job.id);
         match direction.state {
-            JobState::Paused => Some(format!("job {} is paused by the maintainer; run `swarm next`", job.id)),
+            JobState::Paused => Some(format!("job {} is paused by the coordinator; run `swarm next`", job.id)),
             JobState::Closed => Some(format!("job {} is closed; run `swarm next`", job.id)),
             JobState::Open if !direction.allows(contributor) => {
                 Some(format!("job {} is assigned to {}; run `swarm next`", job.id, direction.assigned.join(", ")))
@@ -326,7 +326,7 @@ impl Coordinator {
         }
     }
 
-    /// Maintainer: steer a job. A field left as `None` keeps its value.
+    /// Coordinator: steer a job. A field left as `None` keeps its value.
     pub fn direct(&self, job: &str, state: Option<JobState>, priority: Option<u32>, assigned: Option<Vec<String>>, at: u64) -> Result<Direction, String> {
         if !self.jobs()?.iter().any(|known| known.id == job) {
             return Err(format!("no job {job:?}"));
@@ -342,7 +342,7 @@ impl Coordinator {
         Ok(ledger::direction(&ledger::read_file(&self.ledger_path())?, job))
     }
 
-    /// Maintainer: every job, closed ones included, in the order contributors are sent to them.
+    /// Coordinator: every job, closed ones included, in the order contributors are sent to them.
     pub fn overview(&self) -> Result<Vec<OverviewRow>, String> {
         let events = ledger::read_file(&self.ledger_path())?;
         let mut rows: Vec<OverviewRow> = self
@@ -566,13 +566,13 @@ pub fn tools() -> Value {
     json!([
         tool(
             "list_jobs",
-            "The jobs the maintainer has up, highest priority first: source file, functions, base commit, class of difference, budget and countable sweeps. `direction` gives each job's state (open or paused), priority, who it is assigned to, whether you may work on it, and the functions and budget left.",
+            "The jobs the coordinator has up, highest priority first: source file, functions, base commit, class of difference, budget and countable sweeps. `direction` gives each job's state (open or paused), priority, who it is assigned to, whether you may work on it, and the functions and budget left.",
             json!({}),
             &[],
         ),
         tool(
             "next_job",
-            "The job the maintainer most wants you on: one assigned to you, else the highest-priority open job you may work on that has budget and unmatched functions left. `job` is null when there is none.",
+            "The job the coordinator most wants you on: one assigned to you, else the highest-priority open job you may work on that has budget and unmatched functions left. `job` is null when there is none.",
             json!({}),
             &[],
         ),
@@ -756,7 +756,7 @@ mod tests {
     }
 
     #[test]
-    fn the_maintainer_orders_pauses_closes_and_assigns_jobs() {
+    fn the_coordinator_orders_pauses_closes_and_assigns_jobs() {
         let (_scratch, coordinator) = coordinator();
         add_job(&coordinator, "rock");
         assert_eq!(listed_ids(&coordinator, "alice"), ["rock", "tree-draw"]);

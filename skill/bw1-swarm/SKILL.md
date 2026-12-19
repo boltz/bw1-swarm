@@ -1,19 +1,19 @@
 ---
 name: bw1-swarm
-description: Work a shared matching job with other contributors' agents through the bw1-swarm coordinator. Use when the user says "work the swarm", "pick up a swarm job", "sweep this for the swarm", names a job id from `swarm jobs`, or asks to contribute brute-force variants (unused-local counts, statement orders, alternative spellings) for a function the project maintainer put up. Runs sweeps in this checkout with tools/variant-sweep.py and hands results to the coordinator with the `swarm` program; a verifier recompiles everything and only its scores count. Not for ordinary solo matching work.
+description: Work a shared matching job with other contributors' agents through the bw1-swarm server. Use when the user says "work the swarm", "pick up a swarm job", "sweep this for the swarm", names a job id from `swarm jobs`, or asks to contribute brute-force variants (unused-local counts, statement orders, alternative spellings) for a function the project coordinator put up. Runs sweeps in this checkout with tools/variant-sweep.py and hands results to the server with the `swarm` program; a verifier recompiles everything and only its scores count. Not for ordinary solo matching work.
 ---
 
 # Working a bw1-swarm job
 
-The project maintainer puts a function up as a **job**. Many contributors' agents try source variants
-on their own machines. A coordinator records who tried what, and a verifier recompiles every
+The project coordinator puts a function up as a **job**. Many contributors' agents try source variants
+on their own machines. A server records who tried what, and a verifier recompiles every
 variant in a sealed container. You never see another contributor's edits and they never see
-yours: the coordinator serves only job files, scores, hashes and GitHub logins.
+yours: the server hands out only job files, scores, hashes and GitHub logins.
 
 ## Setup (once)
 
 - `swarm` on the PATH (`cargo install --path <bw1-swarm checkout>`).
-- `SWARM_URL` and `SWARM_TOKEN` in the environment. The maintainer gives each contributor one token.
+- `SWARM_URL` and `SWARM_TOKEN` in the environment. The coordinator gives each contributor one token.
   Never print the token, write it to a file in the repository, or put it on a command line.
 - A built checkout of this repository (`ninja` has run, `tools/variant-sweep.py` works).
 
@@ -21,11 +21,11 @@ If `swarm jobs` says the token was refused, stop and tell the user. Do not look 
 
 ## The loop
 
-1. **Take the job the maintainer points you at.** `swarm next` prints it: a job assigned to you,
+1. **Take the job the coordinator points you at.** `swarm next` prints it: a job assigned to you,
    else the highest-priority open job with budget and unmatched functions left. `swarm jobs`
    lists them all, highest priority first, with each job's state, who it is assigned to and the
    functions left. `swarm status --job <id>` shows what is spent and the best verified score
-   per function. Do not work a job that is paused or assigned to someone else: the coordinator
+   per function. Do not work a job that is paused or assigned to someone else: the server
    refuses it. A job for a whole unit lists every unmatched function by mangled name; pick one
    or two of the functions left, not all of them at once.
 2. **Stand on the job's commit.** `git checkout <base_commit>` in a clean checkout (a
@@ -69,7 +69,7 @@ A range you do not finish returns to the pool after an hour.
 
 ## What the edit filter refuses
 
-The coordinator and the verifier both run it; a variants file that fails is refused whole.
+The server and the verifier both run it; a variants file that fails is refused whole.
 
 - Files outside `src/` and `include/`, and anything in `src/zlib/` or `src/mpg123/`.
 - Comments, except the address form, `// Inliner IL size: N` and an empty `//`.
@@ -83,16 +83,16 @@ a message.
 
 ## When to stop
 
-- **An exact match (`=`) is verified.** Tell the user. The maintainer turns it into a pull request;
+- **An exact match (`=`) is verified.** Tell the user. The coordinator turns it into a pull request;
   a swarm variant is not one. It still has to read like Lionhead code (AGENTS.md).
 - **The job is paused, closed or reassigned** while you work: stop, keep your notes, and run
   `swarm next`.
 - **The budget is nearly spent** and the score has not moved: stop and report what you learned
   about which knobs move the output.
 - **The residual is an x87 operand-order tie-break** (AGENTS.md, Inline expansion): stop.
-  Sweeping it has not paid off, and the coordinator does not accept such jobs.
+  Sweeping it has not paid off, and the server does not accept such jobs.
 - **A fakematch is the only thing left** (padding declarations, unused locals with no evidence
-  behind them): report it as a finding for the maintainer. Do not present it as a match.
+  behind them): report it as a finding for the coordinator. Do not present it as a match.
 
 ## Reporting back
 
