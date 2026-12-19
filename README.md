@@ -413,3 +413,16 @@ The ledger, edits and token hashes are copied to the bucket every hour. A token 
 `token` passes through Systems Manager's command history, which the account owner can read for
 30 days. No judge runs on the server, so an exact match stops at `review` until the maintainer's own
 grader has seen it.
+
+## Legal
+
+This is an unofficial fan research project. It is not affiliated with, endorsed by, or sponsored
+by Lionhead Studios, Microsoft, Electronic Arts or Feral Interactive. *Black & White* and
+related names are trademarks of their respective owners.
+
+These pages contain original analysis and notes only. No game executables, assets or other
+original files are distributed here, and a legally obtained copy of the game is required to use
+anything described.
+
+The notes are provided as is, with no warranty. Rights holders who have a concern can open an
+issue on this repository and it will be addressed promptly.
