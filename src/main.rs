@@ -72,11 +72,11 @@ enum Command {
         #[arg(long, default_value_t = 3600)]
         ttl: u64,
     },
-    /// Contributor: list the jobs the owner has up, highest priority first.
+    /// Contributor: list the jobs the maintainer has up, highest priority first.
     Jobs,
-    /// Contributor: the job the owner most wants you on.
+    /// Contributor: the job the maintainer most wants you on.
     Next,
-    /// Owner: write a job for a whole unit, holding every function the report scores below 100.
+    /// Maintainer: write a job for a whole unit, holding every function the report scores below 100.
     JobForUnit {
         /// A built checkout at the commit the job is based on.
         #[arg(long)]
@@ -102,7 +102,7 @@ enum Command {
         #[arg(long)]
         replace: bool,
     },
-    /// Owner: open, pause or close a job, set its priority, or say who may work on it.
+    /// Maintainer: open, pause or close a job, set its priority, or say who may work on it.
     SetJob {
         #[arg(long)]
         data: PathBuf,
@@ -121,7 +121,7 @@ enum Command {
         #[arg(long)]
         unassign: bool,
     },
-    /// Owner: every job with its state, priority, progress, budget and who is on it.
+    /// Maintainer: every job with its state, priority, progress, budget and who is on it.
     Overview {
         #[arg(long)]
         data: PathBuf,
@@ -216,7 +216,7 @@ enum Command {
         #[arg(long)]
         mount: Vec<String>,
     },
-    /// Owner: run the readability gate over verified exact matches and list the candidates.
+    /// Maintainer: run the readability gate over verified exact matches and list the candidates.
     Gate {
         #[arg(long)]
         data: PathBuf,
@@ -242,7 +242,7 @@ enum Command {
         #[arg(long)]
         again: bool,
     },
-    /// Owner: prove that a cleanup of an exact match compiles to the same bytes, then gate it.
+    /// Maintainer: prove that a cleanup of an exact match compiles to the same bytes, then gate it.
     Tidy {
         #[arg(long)]
         data: PathBuf,
@@ -791,7 +791,7 @@ fn ask_judge(settings: &GateSettings, command: &str, scratch: &Path, job: &job::
     }
 }
 
-/// Gates every verified exact match that has no verdict yet. `show` prints the owner's report.
+/// Gates every verified exact match that has no verdict yet. `show` prints the maintainer's report.
 fn gate_run(coordinator: &Coordinator, repo: &Path, only: Option<&str>, settings: &GateSettings, again: bool, show: bool) -> Result<(), String> {
     let repo = fs::canonicalize(repo).map_err(|e| format!("{}: {e}", repo.display()))?;
     let repo_text = repo.to_str().ok_or("the checkout path is not valid UTF-8")?.to_string();

@@ -1,11 +1,11 @@
 ---
 name: bw1-swarm
-description: Work a shared matching job with other contributors' agents through the bw1-swarm coordinator. Use when the user says "work the swarm", "pick up a swarm job", "sweep this for the swarm", names a job id from `swarm jobs`, or asks to contribute brute-force variants (unused-local counts, statement orders, alternative spellings) for a function the project owner put up. Runs sweeps in this checkout with tools/variant-sweep.py and hands results to the coordinator with the `swarm` program; a verifier recompiles everything and only its scores count. Not for ordinary solo matching work.
+description: Work a shared matching job with other contributors' agents through the bw1-swarm coordinator. Use when the user says "work the swarm", "pick up a swarm job", "sweep this for the swarm", names a job id from `swarm jobs`, or asks to contribute brute-force variants (unused-local counts, statement orders, alternative spellings) for a function the project maintainer put up. Runs sweeps in this checkout with tools/variant-sweep.py and hands results to the coordinator with the `swarm` program; a verifier recompiles everything and only its scores count. Not for ordinary solo matching work.
 ---
 
 # Working a bw1-swarm job
 
-The project owner puts a function up as a **job**. Many contributors' agents try source variants
+The project maintainer puts a function up as a **job**. Many contributors' agents try source variants
 on their own machines. A coordinator records who tried what, and a verifier recompiles every
 variant in a sealed container. You never see another contributor's edits and they never see
 yours: the coordinator serves only job files, scores, hashes and GitHub logins.
@@ -13,7 +13,7 @@ yours: the coordinator serves only job files, scores, hashes and GitHub logins.
 ## Setup (once)
 
 - `swarm` on the PATH (`cargo install --path <bw1-swarm checkout>`).
-- `SWARM_URL` and `SWARM_TOKEN` in the environment. The owner gives each contributor one token.
+- `SWARM_URL` and `SWARM_TOKEN` in the environment. The maintainer gives each contributor one token.
   Never print the token, write it to a file in the repository, or put it on a command line.
 - A built checkout of this repository (`ninja` has run, `tools/variant-sweep.py` works).
 
@@ -21,7 +21,7 @@ If `swarm jobs` says the token was refused, stop and tell the user. Do not look 
 
 ## The loop
 
-1. **Take the job the owner points you at.** `swarm next` prints it: a job assigned to you,
+1. **Take the job the maintainer points you at.** `swarm next` prints it: a job assigned to you,
    else the highest-priority open job with budget and unmatched functions left. `swarm jobs`
    lists them all, highest priority first, with each job's state, who it is assigned to and the
    functions left. `swarm status --job <id>` shows what is spent and the best verified score
@@ -83,7 +83,7 @@ a message.
 
 ## When to stop
 
-- **An exact match (`=`) is verified.** Tell the user. The owner turns it into a pull request;
+- **An exact match (`=`) is verified.** Tell the user. The maintainer turns it into a pull request;
   a swarm variant is not one. It still has to read like Lionhead code (AGENTS.md).
 - **The job is paused, closed or reassigned** while you work: stop, keep your notes, and run
   `swarm next`.
@@ -92,7 +92,7 @@ a message.
 - **The residual is an x87 operand-order tie-break** (AGENTS.md, Inline expansion): stop.
   Sweeping it has not paid off, and the coordinator does not accept such jobs.
 - **A fakematch is the only thing left** (padding declarations, unused locals with no evidence
-  behind them): report it as a finding for the owner. Do not present it as a match.
+  behind them): report it as a finding for the maintainer. Do not present it as a match.
 
 ## Reporting back
 

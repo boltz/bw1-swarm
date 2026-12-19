@@ -68,7 +68,7 @@ impl Client {
             return Err(problem);
         }
         if token.is_empty() {
-            return Err(format!("set {TOKEN_VARIABLE} to the token the owner gave you"));
+            return Err(format!("set {TOKEN_VARIABLE} to the token the maintainer gave you"));
         }
         Ok(Client { url: url.to_string(), token: token.to_string() })
     }
@@ -94,7 +94,7 @@ impl Client {
             .map_err(|e| format!("unreadable job list: {e}"))
     }
 
-    /// The listed jobs in the owner's order, each with what the coordinator says about its steering.
+    /// The listed jobs in the maintainer's order, each with what the coordinator says about its steering.
     pub fn listing(&self) -> Result<Vec<(Job, Value)>, String> {
         let answer = self.call("list_jobs", &json!({}))?;
         let jobs: Vec<Job> = serde_json::from_value(answer.get("jobs").cloned().unwrap_or(Value::Null))

@@ -31,12 +31,12 @@ pub struct Shard {
     pub last: u32,
 }
 
-/// Whether contributors may work on a job. The owner sets it; a job starts open.
+/// Whether contributors may work on a job. The maintainer sets it; a job starts open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JobState {
     Open,
-    /// Listed, but nothing is accepted until the owner opens it again.
+    /// Listed, but nothing is accepted until the maintainer opens it again.
     Paused,
     /// Finished or given up: not listed and nothing is accepted.
     Closed,
@@ -77,7 +77,7 @@ pub enum Event {
     /// A cleanup of the exact match `from` was proven to compile to the same bytes.
     Tidied { at: u64, job: String, from: String, edit_hash: String, objects: u32 },
     Gated { at: u64, job: String, edit_hash: String, verdict: String, rules: Vec<String> },
-    /// The owner steered a job. A field left out keeps its earlier value.
+    /// The maintainer steered a job. A field left out keeps its earlier value.
     Directed {
         at: u64,
         job: String,
@@ -257,7 +257,7 @@ pub fn exact_matches(events: &[Event], job: &str) -> Vec<String> {
         .collect()
 }
 
-/// How the owner has steered a job.
+/// How the maintainer has steered a job.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Direction {
     pub state: JobState,
@@ -273,7 +273,7 @@ impl Direction {
     }
 }
 
-/// The owner's latest word on a job: open, priority 0 and unassigned until said otherwise.
+/// The maintainer's latest word on a job: open, priority 0 and unassigned until said otherwise.
 /// A revoked contributor drops off the list; a list emptied that way frees the job for anyone.
 pub fn direction(events: &[Event], job: &str) -> Direction {
     let mut current = Direction { state: JobState::Open, priority: 0, assigned: Vec::new() };
@@ -520,7 +520,7 @@ mod tests {
     }
 
     #[test]
-    fn the_owners_latest_word_on_each_field_stands() {
+    fn the_maintainers_latest_word_on_each_field_stands() {
         let directed = |state, priority, assigned: Option<&[&str]>| Event::Directed {
             at: 1,
             job: "tree".into(),
